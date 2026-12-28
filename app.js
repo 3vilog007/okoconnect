@@ -1,0 +1,244 @@
+const app = document.getElementById('app'), nav = document.getElementById('nav');
+if (!window.supabase) { app.innerHTML = '<p>No internet connection. Check your data and reload.</p>'; throw new Error('offline'); }
+// The publishable key is safe to share: database rules control access.
+const db = supabase.createClient('https://myznyxyjdwkvwvjigxqj.supabase.co', 'sb_publishable_f7xIf3mbshBgVKH0r0mgyw_ezG6JiPU');
+
+let user = null, me = null, fees = {}, tab = '', service = '', signup = false;
+const NAMES = { food: 'Food', gas: 'Cooking gas', parcel: 'Parcel' };
+const STATUS = { new: 'Waiting for vendor', accepted: 'Accepted', ready: 'Ready for rider', picked: 'On the way', delivered: 'Delivered', cancelled: 'Cancelled' };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = n => '₦' + Number(n).toLocaleString('en-NG');
+const $ = id => document.getElementById(id);
+const val = id => $(id).value.trim();
+
+function say(text) {
+  const m = $('msg'); m.textContent = text; m.style.display = 'block';
+  clearTimeout(say.t); say.t = setTimeout(() => m.style.display = 'none', 4000);
+}
+// Run a database request; show any error to the user.
+async function run(q) {
+  const { data, error } = await q;
+  if (error) { say(error.message); throw error; }
+  return data;
+}
+
+async function start() {
+  const { data } = await db.auth.getSession();
+  user = data.session?.user || null;
+  me = user ? await run(db.from('profiles').select('*').eq('id', user.id).single()) : null;
+  fees = await run(db.from('settings').select('*').eq('id', 1).single());
+  $('who').textContent = me ? (me.full_name || 'My account') : '';
+  tab = !me ? 'home' : me.role === 'customer' ? 'home' : 'work';
+  if (me) db.channel('orders').on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, liveUpdate).subscribe();
+  show();
+}
+// Refresh order lists live, but never while someone is typing.
+function liveUpdate() {
+  if ((tab === 'orders' || tab === 'work') && !app.contains(document.activeElement?.closest?.('input,textarea,select'))) show();
+}
+
+function show() {
+  const tabs = [['home', 'Order']];
+  if (me) {
+    tabs.push(['orders', 'My orders']);
+    if (me.role !== 'customer') tabs.push(['work', { vendor: 'My shop', rider: 'Jobs', admin: 'Admin' }[me.role]]);
+  }
+  tabs.push(['account', me ? 'Account' : 'Sign in']);
+  nav.innerHTML = tabs.map(([k, t]) => `<button data-do="tab" data-v="${k}" class="${k === tab ? 'on' : ''}">${t}</button>`).join('');
+  ({ home, orders, work, account })[tab]().catch(e => console.error(e));
+}
+
+/* ---------- Customer ---------- */
+async function home() {
+  const icons = { food: '🍲', gas: '🔥', parcel: '📦' };
+  app.innerHTML = `<h2>What do you need in Oko today?</h2><div class="grid">` +
+    Object.keys(NAMES).map(k => `<button class="tile ${service === k ? 'on' : ''}" data-do="service" data-v="${k}"><i>${icons[k]}</i>${NAMES[k]}</button>`).join('') +
+    `</div><div id="list"></div>`;
+  if (!service) return;
+  if (service === 'parcel') return checkout();
+  const vendors = await run(db.from('vendors').select('*, items(*)').eq('service', service).eq('is_open', true).order('business_name'));
+  const list = vendors.filter(v => v.items.some(i => i.available));
+  $('list').innerHTML = list.length ? list.map(v => `<div class="card"><h3>${esc(v.business_name)}</h3><p class="m">${esc(v.address)}</p>` +
+    v.items.filter(i => i.available).map(i => `<div class="row"><span>${esc(i.name)}<br><b>${money(i.price)}</b></span>
+      <input type="number" min="0" max="50" inputmode="numeric" placeholder="0" aria-label="Quantity of ${esc(i.name)}" data-vendor="${v.id}" data-item="${i.id}"></div>`).join('') +
+    `<button class="btn w" data-do="choose" data-v="${v.id}">Order from here</button></div>`).join('')
+    : `<div class="card"><p>No ${NAMES[service].toLowerCase()} vendors are open yet. Please check back soon.</p></div>`;
+}
+
+let cart = null;
+function checkout() {
+  const parcel = service === 'parcel';
+  if (!me) { $('list').innerHTML = `<div class="card"><p>Sign in or create an account to order.</p><button class="btn w" data-do="tab" data-v="account">Sign in</button></div>`; return; }
+  $('list').innerHTML = `<div class="card"><h3>${parcel ? 'Send a parcel' : 'Delivery details'}</h3>
+    ${parcel ? `<label for="pickup">Pickup address</label><input id="pickup" maxlength="200">` : ''}
+    <label for="dropoff">Delivery address (add a landmark)</label><input id="dropoff" maxlength="200">
+    <label for="phone">Phone number</label><input id="phone" type="tel" maxlength="20" value="${esc(me.phone)}">
+    <label for="note">${parcel ? 'What is in the parcel?' : 'Note (optional)'}</label><textarea id="note" maxlength="300" rows="2"></textarea>
+    <label for="pay">Payment</label><select id="pay"><option value="cash">Cash on delivery</option><option value="transfer">Bank transfer</option></select>
+    ${fees.bank_details ? `<p class="m">Transfer to: ${esc(fees.bank_details)}</p>` : ''}
+    <p class="m">Delivery fee: <b>${money(fees['fee_' + service])}</b></p>
+    <button class="btn w" data-do="order">Place order</button></div>`;
+}
+
+function orderCard(o, buttons = '') {
+  const lines = o.lines.map(l => `${l.qty} × ${esc(l.name)}`).join(', ');
+  return `<div class="card"><div class="row" style="border:0;padding-top:0"><h3>#${o.number} ${NAMES[o.service]}</h3><span class="tag ${o.status}">${STATUS[o.status]}</span></div>
+    ${o.vendor_name ? `<p>${esc(o.vendor_name)}: ${lines}</p>` : ''}${o.note ? `<p>Note: ${esc(o.note)}</p>` : ''}
+    <p class="m">From: ${esc(o.pickup)}<br>To: ${esc(o.dropoff)}</p>
+    <p class="m">Customer: ${esc(o.customer_name)} <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></p>
+    ${o.rider_name ? `<p class="m">Rider: ${esc(o.rider_name)} <a href="tel:${esc(o.rider_phone)}">${esc(o.rider_phone)}</a></p>` : ''}
+    <p><b>${money(o.total)}</b> <span class="m">(delivery ${money(o.delivery_fee)}) · ${o.payment_method === 'cash' ? 'Cash' : 'Transfer'} · ${o.paid ? 'Paid' : 'Not paid'}</span></p>${buttons}</div>`;
+}
+const act = (o, a, label, style = '') => `<button class="btn ${style}" data-do="act" data-v="${a}" data-id="${o.id}">${label}</button>`;
+const getOrders = () => db.from('orders').select('*').order('created_at', { ascending: false }).limit(100);
+
+async function orders() {
+  const list = await run(getOrders().eq('customer_id', me.id));
+  if (tab !== 'orders') return;
+  app.innerHTML = `<h2>My orders</h2>` + (list.map(o => orderCard(o,
+    o.rider_id === null && (o.status === 'new' || (o.service === 'parcel' && o.status === 'ready')) ? act(o, 'cancel', 'Cancel order', 'r') : '')).join('')
+    || '<div class="card">You have no orders yet.</div>');
+}
+
+/* ---------- Vendor, rider, admin ---------- */
+async function work() {
+  if (me.role !== 'admin' && !me.approved) {
+    app.innerHTML = `<div class="card"><h3>Waiting for approval</h3><p>The admin needs to approve your ${me.role} account. Check back soon.</p></div>`; return;
+  }
+  await ({ vendor: shop, rider: jobs, admin }[me.role])();
+}
+
+async function shop() {
+  const v = await run(db.from('vendors').select('*, items(*)').eq('id', me.id).maybeSingle());
+  const list = v ? await run(getOrders().eq('vendor_id', me.id)) : [];
+  if (tab !== 'work') return;
+  const form = `<div class="card"><h3>Shop details</h3>
+    <label for="bname">Business name</label><input id="bname" maxlength="80" value="${esc(v?.business_name)}">
+    <label for="bservice">What do you sell?</label><select id="bservice"><option value="food">Food</option><option value="gas" ${v?.service === 'gas' ? 'selected' : ''}>Cooking gas</option></select>
+    <label for="baddr">Shop address</label><input id="baddr" maxlength="200" value="${esc(v?.address)}">
+    <label for="bopen">Status</label><select id="bopen"><option value="1">Open</option><option value="0" ${v && !v.is_open ? 'selected' : ''}>Closed</option></select>
+    <button class="btn w" data-do="saveShop">Save shop</button></div>`;
+  if (!v) { app.innerHTML = `<h2>Set up your shop</h2>` + form; return; }
+  app.innerHTML = `<h2>Orders</h2>` + (list.map(o => orderCard(o,
+      o.status === 'new' ? act(o, 'accept', 'Accept') + act(o, 'cancel', 'Reject', 'r') :
+      o.status === 'accepted' ? act(o, 'ready', 'Ready for pickup') : '')).join('') || '<div class="card">No orders yet.</div>') +
+    `<h2>Price list</h2><div class="card">` + v.items.sort((a, b) => a.name.localeCompare(b.name)).map(i => `<div class="row"><span>${esc(i.name)} · <b>${money(i.price)}</b></span><span style="white-space:nowrap">
+      <button class="btn s" data-do="toggle" data-id="${i.id}" data-v="${!i.available}">${i.available ? 'In stock' : 'Sold out'}</button>
+      <button class="btn r" data-do="remove" data-id="${i.id}" aria-label="Remove ${esc(i.name)}">✕</button></span></div>`).join('') +
+    `<label for="iname">New item</label><input id="iname" maxlength="80" placeholder="e.g. Jollof rice and chicken">
+    <label for="iprice">Price (₦)</label><input id="iprice" type="number" inputmode="numeric" min="1">
+    <button class="btn w" data-do="addItem">Add item</button></div>` + form;
+}
+
+async function jobs() {
+  const all = await run(getOrders());
+  if (tab !== 'work') return;
+  const mine = all.filter(o => o.rider_id === me.id), open = all.filter(o => !o.rider_id && ['accepted', 'ready'].includes(o.status) && o.customer_id !== me.id);
+  app.innerHTML = `<h2>Available jobs</h2>` + (open.map(o => orderCard(o, act(o, 'claim', 'Take this job'))).join('') || '<div class="card">No jobs right now.</div>') +
+    `<h2>My jobs</h2>` + (mine.map(o => {
+      let b = '';
+      if (o.status === 'accepted') b = '<p class="m">Waiting for the vendor to finish.</p>';
+      if (o.status === 'ready') b = act(o, 'picked', 'I have picked it up');
+      if (['accepted', 'ready'].includes(o.status)) b += act(o, 'release', 'Drop job', 's');
+      if (o.status === 'picked') b = act(o, 'delivered', 'Delivered');
+      if (!o.paid && o.payment_method === 'cash' && ['picked', 'delivered'].includes(o.status)) b += act(o, 'paid', 'Cash received', 's');
+      return orderCard(o, b);
+    }).join('') || '<div class="card">You have not taken a job yet.</div>');
+}
+
+async function admin() {
+  const people = await run(db.from('profiles').select('*').in('role', ['vendor', 'rider']).order('approved').order('created_at', { ascending: false }));
+  const list = await run(getOrders());
+  if (tab !== 'work') return;
+  app.innerHTML = `<h2>Vendors and riders</h2><div class="card">` + (people.map(p => `<div class="row"><span>${esc(p.full_name)} · ${p.role}<br><a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
+      <button class="btn ${p.approved ? 'r' : ''}" data-do="approve" data-id="${p.id}" data-v="${!p.approved}">${p.approved ? 'Suspend' : 'Approve'}</button></div>`).join('') || 'No applications yet.') +
+    `</div><h2>Fees and bank</h2><div class="card">` +
+    Object.keys(NAMES).map(k => `<label for="fee_${k}">${NAMES[k]} delivery fee (₦)</label><input id="fee_${k}" type="number" min="0" value="${fees['fee_' + k]}">`).join('') +
+    `<label for="bank">Bank details for transfers</label><input id="bank" maxlength="300" value="${esc(fees.bank_details)}" placeholder="Bank, account number, name">
+    <button class="btn w" data-do="saveFees">Save</button></div><h2>All orders</h2>` +
+    (list.map(o => orderCard(o,
+      (!o.paid && o.status !== 'cancelled' ? act(o, 'paid', 'Mark paid', 's') : '') +
+      (o.rider_id && ['accepted', 'ready'].includes(o.status) ? act(o, 'release', 'Remove rider', 's') : '') +
+      (!['delivered', 'cancelled'].includes(o.status) ? act(o, 'cancel', 'Cancel', 'r') : ''))).join('') || '<div class="card">No orders yet.</div>');
+}
+
+/* ---------- Account ---------- */
+async function account() {
+  if (me) {
+    app.innerHTML = `<div class="card"><h3>${esc(me.full_name)}</h3><p>${esc(user.email)}<br>${esc(me.phone)}</p><p class="m">Account type: ${me.role}</p>
+      <button class="btn s w" data-do="signout">Sign out</button></div>`;
+    return;
+  }
+  app.innerHTML = `<div class="card"><h2>${signup ? 'Create account' : 'Sign in'}</h2>
+    ${signup ? `<label for="name">Full name</label><input id="name" maxlength="80" autocomplete="name">
+      <label for="tel">Phone number</label><input id="tel" type="tel" maxlength="20" autocomplete="tel">
+      <label for="role">I want to</label><select id="role"><option value="customer">Order things</option><option value="vendor">Sell food or gas</option><option value="rider">Deliver as a rider</option></select>` : ''}
+    <label for="email">Email</label><input id="email" type="email" autocomplete="email">
+    <label for="pass">Password</label><input id="pass" type="password" minlength="8" autocomplete="${signup ? 'new-password' : 'current-password'}">
+    <button class="btn w" data-do="auth">${signup ? 'Create account' : 'Sign in'}</button>
+    <button class="btn s w" data-do="swap">${signup ? 'I already have an account' : 'Create a new account'}</button></div>`;
+}
+
+/* ---------- Buttons ---------- */
+const actions = {
+  tab: v => { tab = v; show(); },
+  service: v => { service = v; cart = null; show(); },
+  swap: () => { signup = !signup; show(); },
+  choose: v => {
+    const items = [...document.querySelectorAll(`[data-vendor="${v}"]`)].map(i => ({ id: i.dataset.item, qty: parseInt(i.value, 10) || 0 })).filter(i => i.qty > 0);
+    if (!items.length) return say('Enter a quantity for at least one item');
+    cart = { vendor: v, items }; checkout(); $('list').scrollIntoView();
+  },
+  order: async () => {
+    const n = await run(db.rpc('place_order', { p_service: service, p_vendor: cart?.vendor || null, p_items: cart?.items || [],
+      p_pickup: service === 'parcel' ? val('pickup') : '', p_dropoff: val('dropoff'), p_phone: val('phone'), p_note: val('note'), p_payment: val('pay') }));
+    service = ''; cart = null; tab = 'orders'; show(); say(`Order #${n} placed`);
+  },
+  act: async (v, id) => {
+    if (v === 'cancel' && !confirm('Cancel this order?')) return;
+    try { await run(db.rpc('order_action', { p_order: id, p_action: v })); } finally { show(); }
+  },
+  auth: async () => {
+    const email = val('email'), password = $('pass').value;
+    if (!email || password.length < 8) return say('Enter your email and a password of 8 or more characters');
+    if (!signup) await run(db.auth.signInWithPassword({ email, password }));
+    else {
+      if (!val('name') || val('tel').length < 7) return say('Enter your name and phone number');
+      const d = await run(db.auth.signUp({ email, password, options: { data: { full_name: val('name'), phone: val('tel'), role: val('role') }, emailRedirectTo: location.origin } }));
+      if (!d.session) { signup = false; show(); return say('Check your email to confirm, then sign in'); }
+    }
+    location.reload();
+  },
+  signout: async () => { await db.auth.signOut(); location.reload(); },
+  saveShop: async () => {
+    const row = { business_name: val('bname'), service: val('bservice'), address: val('baddr'), is_open: val('bopen') === '1' };
+    if (row.business_name.length < 2) return say('Enter your business name');
+    const found = await run(db.from('vendors').select('id').eq('id', me.id).maybeSingle());
+    await run(found ? db.from('vendors').update(row).eq('id', me.id) : db.from('vendors').insert({ id: me.id, ...row }));
+    say('Shop saved'); show();
+  },
+  addItem: async () => {
+    const name = val('iname'), price = parseInt(val('iprice'), 10);
+    if (!name || !(price > 0)) return say('Enter the item name and price');
+    await run(db.from('items').insert({ vendor_id: me.id, name, price })); show();
+  },
+  toggle: async (v, id) => { await run(db.from('items').update({ available: v === 'true' }).eq('id', id)); show(); },
+  remove: async (v, id) => { if (confirm('Remove this item?')) { await run(db.from('items').delete().eq('id', id)); show(); } },
+  approve: async (v, id) => { await run(db.rpc('set_approval', { p_user: id, p_approved: v === 'true' })); show(); },
+  saveFees: async () => {
+    const row = { bank_details: val('bank') };
+    for (const k in NAMES) row['fee_' + k] = Math.max(0, parseInt(val('fee_' + k), 10) || 0);
+    await run(db.from('settings').update(row).eq('id', 1)); fees = { ...fees, ...row }; say('Saved');
+  }
+};
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-do]');
+  if (!b || b.disabled) return;
+  b.disabled = true;
+  try { await actions[b.dataset.do](b.dataset.v, b.dataset.id); }
+  catch (err) { console.error(err); }
+  finally { b.disabled = false; }
+});
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+start().catch(e => { console.error(e); app.innerHTML = '<p>Could not load. Check your internet and reload.</p>'; });

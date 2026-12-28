@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>OkoConnect</title>
+<meta name="description" content="Order food, cooking gas and parcel delivery in Oko.">
+<meta name="theme-color" content="#0f6b46">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--g:#0f6b46;--a:#f2a900;--bg:#f4f6f3;--c:#fff;--t:#17211c;--m:#5d6b63;--l:#dde3df}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--t)}
+header{background:var(--g);color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:2}
+header b{font-size:20px}header b span{color:var(--a)}
+main{max-width:620px;margin:0 auto;padding:14px 14px 90px}
+nav{position:fixed;bottom:0;left:0;right:0;background:var(--c);border-top:1px solid var(--l);display:flex;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;color:var(--m);padding:14px 4px;font:inherit;font-size:14px}
+nav button.on{color:var(--g);font-weight:700;box-shadow:inset 0 3px var(--g)}
+.card{background:var(--c);border:1px solid var(--l);border-radius:14px;padding:14px;margin-bottom:12px}
+h2{font-size:19px;margin:4px 0 12px}h3{font-size:16px;margin:0 0 6px}
+p{margin:4px 0}.m{color:var(--m);font-size:14px}
+label{display:block;font-size:14px;margin:10px 0 4px;font-weight:600}
+input,select,textarea{width:100%;padding:12px;border:1px solid var(--l);border-radius:10px;font:inherit;background:#fff;color:var(--t)}
+.btn{background:var(--g);color:#fff;border:0;border-radius:10px;padding:12px 16px;font:inherit;font-weight:600;margin:8px 8px 0 0}
+.btn.w{width:100%;margin-right:0}
+.btn.s{background:#e8eeea;color:var(--t)}
+.btn.r{background:#fbe9e7;color:#a32b1d}
+.btn:disabled{opacity:.5}
+.grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:12px}
+.tile{background:var(--c);border:1px solid var(--l);border-radius:14px;padding:18px 6px;font:inherit;font-weight:600;color:var(--t)}
+.tile i{display:block;font-size:30px;font-style:normal}
+.tile.on{border-color:var(--g);box-shadow:0 0 0 2px var(--g)}
+.row{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--l)}
+.row input[type=number]{width:74px;flex:none}
+.tag{background:#e8eeea;border-radius:20px;padding:3px 10px;font-size:13px;font-weight:600;white-space:nowrap}
+.tag.delivered{background:#d6f0df}.tag.cancelled{background:#fbe9e7}.tag.new{background:#fff0c9}
+a{color:var(--g)}
+#msg{position:fixed;left:14px;right:14px;bottom:74px;background:#17211c;color:#fff;padding:12px;border-radius:10px;display:none;z-index:3;text-align:center}
+</style>
+</head>
+<body>
+<header><b>Oko<span>Connect</span></b><span id="who"></span></header>
+<main id="app"><p class="m">Loading…</p></main>
+<nav id="nav"></nav>
+<div id="msg" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="app.js"></script>
+</body>
+</html>
