@@ -3,7 +3,7 @@ if (!window.supabase) { app.innerHTML = '<p>No internet connection. Check your d
 // The publishable key is safe to share: database rules control access.
 const db = supabase.createClient('https://myznyxyjdwkvwvjigxqj.supabase.co', 'sb_publishable_f7xIf3mbshBgVKH0r0mgyw_ezG6JiPU');
 
-let user = null, me = null, fees = {}, tab = '', service = '', signup = false;
+let user = null, me = null, fees = {}, tab = '', service = '', signup = false, joinAs = 'customer';
 const NAMES = { food: 'Food', gas: 'Cooking gas', parcel: 'Parcel' };
 const STATUS = { new: 'Waiting for vendor', accepted: 'Accepted', ready: 'Ready for rider', picked: 'On the way', delivered: 'Delivered', cancelled: 'Cancelled' };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -49,20 +49,96 @@ function show() {
 }
 
 /* ---------- Customer ---------- */
+const ICONS = { food: '🍲', gas: '🔥', parcel: '📦' };
+const SLIDES = [
+  ['food', 'Hot food, brought to your door', 'Order from kitchens around Oko.', 'Order food'],
+  ['gas', 'Cooking gas finished?', 'Get a refill delivered without leaving home.', 'Order gas'],
+  ['parcel', 'Send it across town', 'A rider picks up your parcel and delivers it.', 'Send a parcel']
+];
+let slideTimer;
+
 async function home() {
-  const icons = { food: '🍲', gas: '🔥', parcel: '📦' };
-  app.innerHTML = `<h2>What do you need in Oko today?</h2><div class="grid">` +
-    Object.keys(NAMES).map(k => `<button class="tile ${service === k ? 'on' : ''}" data-do="service" data-v="${k}"><i>${icons[k]}</i>${NAMES[k]}</button>`).join('') +
-    `</div><div id="list"></div>`;
+  clearInterval(slideTimer);
+  const vendors = (await run(db.from('vendors').select('*, items(*)').eq('is_open', true).order('business_name')))
+    .filter(v => v.items.some(i => i.available));
+  if (tab !== 'home') return;
+  const shopCard = v => `<button class="shop" data-do="shop" data-v="${v.id}" data-id="${v.service}"
+      data-text="${esc([v.business_name, v.address, NAMES[v.service], ...v.items.map(i => i.name)].join(' ').toLowerCase())}">
+    <i>${ICONS[v.service]}</i><span><b>${esc(v.business_name)}</b><br><span class="m" style="padding:0">${NAMES[v.service]} · from ${money(Math.min(...v.items.filter(i => i.available).map(i => i.price)))}</span></span></button>`;
+  const joinCard = (role, icon, title, text) => `<button class="shop" data-do="join" data-v="${role}" data-text="${(title + ' ' + text).toLowerCase()}">
+    <i>${icon}</i><span><b>${title}</b><br><span class="m" style="padding:0">${text}</span></span></button>`;
+  const joins = me ? '' : joinCard('vendor', '🍛', 'Sell food', 'List your kitchen') + joinCard('vendor', '🛢️', 'Sell cooking gas', 'List your gas shop') + joinCard('rider', '🏍️', 'Ride with us', 'Earn by delivering');
+  const rail = vendors.map(shopCard).join('') + joins;
+  const list = vendors.filter(v => v.service === service);
+
+  app.innerHTML = `<section class="hero"><div class="slides">` +
+    SLIDES.map(([k, title, text, cta], n) => `<div class="slide s${n}"><h1>${title}</h1><p>${text}</p>
+      <button class="btn" data-do="service" data-v="${k}">${cta}</button><i aria-hidden="true">${ICONS[k]}</i></div>`).join('') +
+    `</div><button class="arrow l" data-do="slide" data-v="-1" aria-label="Previous">‹</button><button class="arrow n" data-do="slide" data-v="1" aria-label="Next">›</button>
+    <div class="dots">${SLIDES.map((s, n) => `<button data-do="dot" data-v="${n}" aria-label="Slide ${n + 1}"></button>`).join('')}</div></section>
+    <div class="search"><input id="q" type="search" placeholder="Search food, gas or a shop" aria-label="Search"><button class="btn" data-do="search">Search</button></div>
+    <div class="grid">${Object.keys(NAMES).map(k => `<button class="tile ${service === k ? 'on' : ''}" data-do="service" data-v="${k}"><i>${ICONS[k]}</i>${NAMES[k]}</button>`).join('')}</div>
+    <div id="list"></div>
+    ${rail ? `<h2 id="shops">${vendors.length ? 'Shops in Oko' : 'Join OkoConnect'}</h2><div class="rail">${rail}</div><p class="m" id="none" hidden>No shop matches your search.</p>` : ''}`;
+
+  setupSlides();
+  app.querySelectorAll('.rail').forEach(dragScroll);
+  $('q').addEventListener('input', filterShops);
+  $('q').addEventListener('keydown', e => { if (e.key === 'Enter') actions.search(); });
+
   if (!service) return;
   if (service === 'parcel') return checkout();
-  const vendors = await run(db.from('vendors').select('*, items(*)').eq('service', service).eq('is_open', true).order('business_name'));
-  const list = vendors.filter(v => v.items.some(i => i.available));
-  $('list').innerHTML = list.length ? list.map(v => `<div class="card"><h3>${esc(v.business_name)}</h3><p class="m">${esc(v.address)}</p>` +
+  $('list').innerHTML = list.length ? list.map(v => `<div class="card" id="v-${v.id}"><h3>${esc(v.business_name)}</h3><p class="m">${esc(v.address)}</p>` +
     v.items.filter(i => i.available).map(i => `<div class="row"><span>${esc(i.name)}<br><b>${money(i.price)}</b></span>
       <input type="number" min="0" max="50" inputmode="numeric" placeholder="0" aria-label="Quantity of ${esc(i.name)}" data-vendor="${v.id}" data-item="${i.id}"></div>`).join('') +
     `<button class="btn w" data-do="choose" data-v="${v.id}">Order from here</button></div>`).join('')
     : `<div class="card"><p>No ${NAMES[service].toLowerCase()} vendors are open yet. Please check back soon.</p></div>`;
+}
+
+function filterShops() {
+  const q = val('q').toLowerCase(), cards = [...app.querySelectorAll('.shop')];
+  cards.forEach(c => c.hidden = !c.dataset.text.includes(q));
+  if ($('none')) $('none').hidden = cards.some(c => !c.hidden);
+}
+
+const slider = () => app.querySelector('.slides');
+const current = s => Math.round(s.scrollLeft / s.clientWidth);
+function goSlide(n) {
+  const s = slider(); if (!s) return;
+  s.scrollTo({ left: ((n + SLIDES.length) % SLIDES.length) * s.clientWidth, behavior: 'smooth' });
+}
+// Phones swipe natively; this adds mouse dragging on computers.
+function dragScroll(el) {
+  let x = null, left = 0, moved = false;
+  el.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') return; x = e.clientX; left = el.scrollLeft; moved = false; });
+  el.addEventListener('pointermove', e => {
+    if (x === null) return;
+    if (!e.buttons) { x = null; el.classList.remove('drag'); return; }
+    if (Math.abs(e.clientX - x) > 6) { moved = true; el.classList.add('drag'); el.scrollLeft = left - (e.clientX - x); }
+  });
+  const stop = () => { x = null; el.classList.remove('drag'); };
+  el.addEventListener('pointerup', stop); el.addEventListener('pointerleave', stop);
+  el.addEventListener('click', e => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
+}
+function setupSlides() {
+  const s = slider(), dots = [...app.querySelectorAll('.dots button')];
+  const mark = () => {
+    const n = current(s);
+    dots.forEach((d, i) => d.classList.toggle('on', i === n));
+    [...s.children].forEach((c, i) => c.classList.toggle('on-screen', i === n));
+  };
+  s.addEventListener('scroll', mark, { passive: true });
+  mark(); dragScroll(s);
+  // Auto-slide, pausing while the visitor is touching or pointing at it.
+  let held = false, resume = 0;
+  const hold = () => held = true, free = () => { held = false; resume = Date.now() + 4000; };
+  ['pointerenter', 'touchstart'].forEach(t => s.addEventListener(t, hold, { passive: true }));
+  ['pointerleave', 'touchend', 'touchcancel'].forEach(t => s.addEventListener(t, free, { passive: true }));
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  slideTimer = setInterval(() => {
+    if (!s.isConnected) return clearInterval(slideTimer);
+    if (!held && Date.now() > resume && !document.hidden) goSlide(current(s) + 1);
+  }, 4500);
 }
 
 let cart = null;
@@ -172,7 +248,7 @@ async function account() {
   app.innerHTML = `<div class="card"><h2>${signup ? 'Create account' : 'Sign in'}</h2>
     ${signup ? `<label for="name">Full name</label><input id="name" maxlength="80" autocomplete="name">
       <label for="tel">Phone number</label><input id="tel" type="tel" maxlength="20" autocomplete="tel">
-      <label for="role">I want to</label><select id="role"><option value="customer">Order things</option><option value="vendor">Sell food or gas</option><option value="rider">Deliver as a rider</option></select>` : ''}
+      <label for="role">I want to</label><select id="role"><option value="customer">Order things</option><option value="vendor" ${joinAs === 'vendor' ? 'selected' : ''}>Sell food or gas</option><option value="rider" ${joinAs === 'rider' ? 'selected' : ''}>Deliver as a rider</option></select>` : ''}
     <label for="email">Email</label><input id="email" type="email" autocomplete="email">
     <label for="pass">Password</label><input id="pass" type="password" minlength="8" autocomplete="${signup ? 'new-password' : 'current-password'}">
     <button class="btn w" data-do="auth">${signup ? 'Create account' : 'Sign in'}</button>
@@ -182,7 +258,12 @@ async function account() {
 /* ---------- Buttons ---------- */
 const actions = {
   tab: v => { tab = v; show(); },
-  service: v => { service = v; cart = null; show(); },
+  service: async v => { service = v; cart = null; await home(); $('list')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); },
+  shop: async (v, id) => { service = id; cart = null; await home(); $('v-' + v)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); },
+  join: v => { signup = true; joinAs = v; tab = 'account'; show(); scrollTo(0, 0); },
+  slide: v => goSlide(current(slider()) + Number(v)),
+  dot: v => goSlide(Number(v)),
+  search: () => { filterShops(); $('shops')?.scrollIntoView({ behavior: 'smooth' }); },
   swap: () => { signup = !signup; show(); },
   choose: v => {
     const items = [...document.querySelectorAll(`[data-vendor="${v}"]`)].map(i => ({ id: i.dataset.item, qty: parseInt(i.value, 10) || 0 })).filter(i => i.qty > 0);
