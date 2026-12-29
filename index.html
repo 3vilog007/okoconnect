@@ -113,14 +113,49 @@ background:radial-gradient(circle at 20% 25%,#7fe0b060,transparent 34%),radial-g
 .hero:not(.full) .shape{opacity:.55}.hero:not(.full) .p0,.hero:not(.full) .p2{display:none}
 @keyframes drift{from{transform:translateY(-10px) rotate(-12deg)}to{transform:translateY(16px) rotate(20deg) scale(1.08)}}
 @keyframes aurora{to{transform:translate(6%,4%) rotate(10deg) scale(1.08)}}
+nav button{font-size:13px;min-width:0}
+.tag.top{background:#ffe7a3}.tag.good{background:#d6f0df}.tag.fair{background:#ffe2c4}.tag.low{background:#fbe9e7}
+.chat h3{display:flex;justify-content:space-between}.live{color:#14945f;font-size:13px}
+#chat{height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:8px;background:#eef3ef;border-radius:10px;overscroll-behavior:contain}
+.msg{align-self:flex-start;max-width:85%;flex:none;background:#fff;border-radius:12px;padding:8px 11px;overflow-wrap:anywhere;animation:rise .3s}
+.msg.mine{align-self:flex-end;background:#d6f0df}.msg span{display:block}.msg small{color:var(--m);font-size:11px}
+.msg button{border:0;background:none;padding:0;font:inherit;color:inherit}.msg .who{font-weight:700;color:var(--g);font-size:13px}
+.say{display:flex;gap:8px;margin-top:8px}.say .btn{margin:0}
+.member{display:flex;width:100%;gap:10px;align-items:center;text-align:left;background:var(--c);border:1px solid var(--l);border-radius:14px;padding:10px;margin-bottom:8px;font:inherit;color:var(--t)}
+.member[hidden]{display:none}.member span:nth-child(2){flex:1;min-width:0}
+.av{display:inline-grid;place-items:center;flex:none;width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,var(--g),#2468b4);color:#fff;font-weight:700;font-size:19px}
+.profile{text-align:center}.profile .av{width:70px;height:70px;font-size:30px}
+.link{border:0;background:none;color:var(--g);text-decoration:underline;font:inherit;font-size:14px;padding:0}
+.rate{margin-top:10px}.rate summary{cursor:pointer;font-weight:600;color:var(--g)}
+.top{display:flex;align-items:center;gap:10px}
+#who{max-width:45vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#bell{position:relative;border:0;background:#ffffff25;border-radius:50%;width:38px;height:38px;font-size:18px}
+#bell[hidden],#unread[hidden],#install[hidden]{display:none}
+#unread{position:absolute;top:-3px;right:-3px;background:#d92d20;color:#fff;border-radius:10px;min-width:19px;height:19px;font:700 11px/19px system-ui}
+#install{position:fixed;right:12px;bottom:calc(64px + env(safe-area-inset-bottom));z-index:3;display:flex;background:var(--a);border-radius:30px;box-shadow:0 6px 18px #0004;animation:bob 3s ease-in-out infinite}
+body:has(.hero.full) #install{bottom:auto;top:calc(100vh - 310px);top:calc(100svh - 310px)}
+@keyframes bob{50%{transform:translateY(-6px)}}
+#install button{border:0;background:none;font:inherit;font-weight:700;color:#17211c;padding:12px 6px 12px 16px}
+#install button+button{padding:12px 14px 12px 8px;font-weight:400}
+.news summary{list-style:none;cursor:pointer}.news summary::-webkit-details-marker{display:none}
+.news small{display:block;color:var(--m)}.news .dot{display:none;width:9px;height:9px;border-radius:9px;background:#d92d20;margin-right:7px}
+.news.new{border-color:var(--g);background:#f0faf4}.news.new .dot{display:inline-block}.news:not(.new) summary b{font-weight:500}
+#map{height:55vh;min-height:300px;border-radius:14px;background:#e3e9e5;position:relative;z-index:0}
+.bike{font-size:30px;line-height:40px;text-align:center;background:#fff;border:3px solid var(--g);border-radius:50%;box-shadow:0 3px 10px #0005}
+.check{display:flex;gap:10px;align-items:flex-start;font-weight:400}.check input{width:22px;height:22px;flex:none}
+.livecard{border-color:#14945f}
+.steps-line{list-style:none;padding:0;margin:10px 0 0}.steps-line li{padding:3px 0;color:var(--m)}.steps-line li::before{content:"○ "}.steps-line li.done{color:var(--g);font-weight:700}.steps-line li.done::before{content:"● "}
+.row{flex-wrap:wrap}.row>span:first-child{flex:1;min-width:0}
+.manage{flex-basis:100%;margin-top:0}
 @media(prefers-reduced-motion:reduce){body::before,*{animation:none!important}}
-#msg{position:fixed;left:14px;right:14px;bottom:74px;background:#17211c;color:#fff;padding:12px;border-radius:10px;display:none;z-index:3;text-align:center}
+#msg{position:fixed;left:14px;right:14px;bottom:128px;background:#17211c;color:#fff;padding:12px;border-radius:10px;display:none;z-index:3;text-align:center}
 </style>
 </head>
 <body>
-<header><b>Oko<span>Connect</span></b><span id="who"></span></header>
+<header><b>Oko<span>Connect</span></b><div class="top"><span id="who"></span><button id="bell" data-do="news" aria-label="Announcements" hidden>🔔<span id="unread" hidden></span></button></div></header>
 <main id="app"><p class="m">Loading…</p></main>
 <nav id="nav"></nav>
+<div id="install" hidden><button data-do="install">📲 Install app</button><button data-do="installHide" aria-label="Hide install button">✕</button></div>
 <div id="msg" role="status"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="app.js"></script>

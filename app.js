@@ -41,25 +41,46 @@ async function start() {
   user = data.session?.user || null;
   me = user ? await run(db.from('profiles').select('*').eq('id', user.id).single()) : null;
   fees = await run(db.from('settings').select('*').eq('id', 1).single());
+  if (me) { setInterval(checkStatus, 60000); document.addEventListener('visibilitychange', checkStatus); }
+  if (me && me.status && me.status !== 'active') return showBlocked();
   $('who').textContent = me ? (me.full_name || 'My account') : '';
+  $('bell').hidden = !me;
   tab = !me ? 'home' : me.role === 'customer' ? 'home' : 'work';
-  if (me) db.channel('orders').on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, liveUpdate).subscribe();
+  if (me) {
+    db.channel('orders').on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, liveUpdate).subscribe();
+    loadNotices().catch(e => console.error(e));
+    db.channel('news').on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'announcements' }, async p => {
+      await loadNotices(); say('📢 ' + p.new.title);
+    }).subscribe();
+    // Keep this phone's notification address linked to whoever is signed in.
+    if (me.role === 'rider' && me.approved && wasSharing()) startSharing();
+    if (canPush() && Notification.permission === 'granted') navigator.serviceWorker.ready.then(r => r.pushManager.getSubscription()).then(s => s && savePush(s)).catch(e => console.error(e));
+    if (new URLSearchParams(location.search).has('news')) { tab = 'news'; }
+    // Reload on (re)connect so no comment is missed while the phone was asleep.
+    db.channel('chat').on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, newMessage)
+      .subscribe(s => { if (s === 'SUBSCRIBED' && $('chat')) loadChat(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && $('chat')) loadChat(); });
+  }
   show();
 }
 // Refresh order lists live, but never while someone is typing.
 function liveUpdate() {
-  if ((tab === 'orders' || tab === 'work') && !app.contains(document.activeElement?.closest?.('input,textarea,select'))) show();
+  if ((tab === 'orders' || tab === 'work') && !app.contains(document.activeElement?.closest?.('input,textarea,select')) && !app.querySelector('details[open]')) show();
 }
 
 function show() {
+  drawNav();
+  if (tab !== 'track') stopTracking();
+  ({ home, orders, work, account, community, news, track })[tab]().catch(e => console.error(e));
+}
+function drawNav() {
   const tabs = [['home', 'Order']];
   if (me) {
-    tabs.push(['orders', 'My orders']);
+    tabs.push(['orders', 'My orders'], ['community', 'Community']);
     if (me.role !== 'customer') tabs.push(['work', { vendor: 'My business', rider: 'Jobs', admin: 'Admin' }[me.role]]);
   }
   tabs.push(['account', me ? 'Account' : 'Sign in']);
   nav.innerHTML = tabs.map(([k, t]) => `<button data-do="tab" data-v="${k}" class="${k === tab ? 'on' : ''}">${t}</button>`).join('');
-  ({ home, orders, work, account })[tab]().catch(e => console.error(e));
 }
 
 /* ---------- Customer ---------- */
@@ -89,10 +110,12 @@ async function home() {
   clearInterval(slideTimer);
   const vendors = (await run(db.from('vendors').select('*, items(*)').eq('is_open', true).order('business_name')))
     .filter(v => v.items.some(i => i.available));
+  const rated = await run(db.rpc('vendor_ratings'));
+  ratings = Object.fromEntries((Array.isArray(rated) ? rated : []).map(r => [r.id, r]));
   if (tab !== 'home') return;
   const shopCard = v => `<button class="shop" data-do="shop" data-v="${v.id}" data-id="${v.service}"
       data-text="${esc([v.business_name, v.address, NAMES[v.service], v.title, v.description, ...v.items.map(i => i.name)].join(' ').toLowerCase())}">
-    <i>${vIcon(v)}</i><span><b>${esc(v.business_name)}</b><br><span class="m" style="padding:0">${vKind(v)} · from ${money(Math.min(...v.items.filter(i => i.available).map(i => i.price)))}</span></span></button>`;
+    <i>${vIcon(v)}</i><span><b>${esc(v.business_name)}</b><br><span class="m" style="padding:0">${vKind(v)} · from ${money(Math.min(...v.items.filter(i => i.available).map(i => i.price)))}</span><br>${badge(ratings[v.id]?.reviews, ratings[v.id]?.stars)}</span></button>`;
   const joinCard = (role, icon, title, text) => `<button class="shop" data-do="join" data-v="${role}" data-text="${(title + ' ' + text).toLowerCase()}">
     <i>${icon}</i><span><b>${title}</b><br><span class="m" style="padding:0">${text}</span></span></button>`;
   const joins = me ? '' : joinCard('vendor', '🍛', 'Sell food or gas', 'List your shop') + joinCard('vendor', '🛠️', 'Offer a service', 'Barber, repairs, hire and more') + joinCard('rider', '🏍️', 'Ride with us', 'Earn by delivering');
@@ -110,6 +133,7 @@ async function home() {
     <div class="grid">${Object.keys(NAMES).map(k => `<button class="tile ${service === k ? 'on' : ''}" data-do="service" data-v="${k}"><i>${ICONS[k]}</i>${NAMES[k]}</button>`).join('')}</div>
     ${me ? '' : marquee(['food', 'gas', 'parcel', 'powerbank', 'solar']) + marquee(['barber', 'electrician', 'genrepair', 'mechanic', 'other'], true)}
     <div id="list"></div>
+    ${me ? chatBox() : '<div class="card"><h3>💬 OkoConnect chat</h3><p class="m">Sign in to read and join the conversation.</p><button class="btn w" data-do="tab" data-v="account">Sign in to chat</button></div>'}
     ${rail ? `<h2 id="shops">${vendors.length ? 'Shops and services in Oko' : 'Join OkoConnect'}</h2><div class="rail">${rail}</div><p class="m" id="none" hidden>No shop matches your search.</p>` : ''}
     ${me ? '' : `<h2>How it works</h2><div class="steps">
       <div class="card"><i>🔎</i><h3>1. Choose</h3><p class="m">Pick a service or search for what you need.</p></div>
@@ -119,13 +143,14 @@ async function home() {
       <button class="btn" data-do="join" data-v="vendor">List my business</button><button class="btn s" data-do="join" data-v="rider">Ride with us</button></div>`}`;
 
   setupSlides();
+  if (me) loadChat().catch(e => console.error(e));
   app.querySelectorAll('.rail').forEach(dragScroll);
   $('q').addEventListener('input', filterShops);
   $('q').addEventListener('keydown', e => { if (e.key === 'Enter') actions.search(); });
 
   if (!service) return;
   if (service === 'parcel') return checkout();
-  $('list').innerHTML = list.length ? list.map(v => `<div class="card" id="v-${v.id}"><h3>${vIcon(v)} ${esc(v.business_name)}</h3>${v.service === 'other' ? `<p><b>${esc(v.title)}</b></p><p>${esc(v.description)}</p>` : ''}<p class="m">${esc(v.address)}</p>` +
+  $('list').innerHTML = list.length ? list.map(v => `<div class="card" id="v-${v.id}"><h3>${vIcon(v)} ${esc(v.business_name)}</h3>${v.service === 'other' ? `<p><b>${esc(v.title)}</b></p><p>${esc(v.description)}</p>` : ''}<p class="m">${esc(v.address)}</p><p>${badge(ratings[v.id]?.reviews, ratings[v.id]?.stars)} <span class="m">${standing(ratings[v.id]?.reviews, ratings[v.id]?.stars).note}</span>${me ? ` <button class="link" data-do="member" data-v="${v.id}">Reviews</button>` : ''}</p>` +
     v.items.filter(i => i.available).map(i => `<div class="row"><span>${esc(i.name)}<br><b>${money(i.price)}</b></span>
       <input type="number" min="0" max="50" inputmode="numeric" placeholder="0" aria-label="Quantity of ${esc(i.name)}" data-vendor="${v.id}" data-item="${i.id}"></div>`).join('') +
     `<button class="btn w" data-do="choose" data-v="${v.id}">${RIDER.includes(service) ? 'Order from here' : 'Book this provider'}</button></div>`).join('')
@@ -218,12 +243,13 @@ function orderCard(o, buttons = '') {
     <p class="m">${RIDER.includes(o.service) ? `From: ${esc(o.pickup)}<br>To: ${esc(o.dropoff)}` : `At: ${esc(o.dropoff)}`}</p>${o.mopo_id ? `<p class="m">MOPO ID: <b>${esc(o.mopo_id)}</b></p>` : ''}
     <p class="m">Customer: ${esc(o.customer_name)} <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></p>
     ${o.rider_name ? `<p class="m">Rider: ${esc(o.rider_name)} <a href="tel:${esc(o.rider_phone)}">${esc(o.rider_phone)}</a></p>` : ''}
-    <p><b>${money(o.total)}</b> <span class="m">${RIDER.includes(o.service) ? `(delivery ${money(o.delivery_fee)}) ` : ''}· ${o.payment_method === 'cash' ? 'Cash' : 'Transfer'} · ${o.paid ? 'Paid' : 'Not paid'}</span></p>${buttons}</div>`;
+    <p><b>${money(o.total)}</b> <span class="m">${RIDER.includes(o.service) ? `(delivery ${money(o.delivery_fee)}) ` : ''}· ${o.payment_method === 'cash' ? 'Cash' : 'Transfer'} · ${o.paid ? 'Paid' : 'Not paid'}</span></p>${me && o.rider_id && o.rider_id !== me.id && !['delivered', 'cancelled'].includes(o.status) ? `<button class="btn" data-do="track" data-id="${o.id}">📍 Track rider live</button>` : ''}${buttons}${rateButtons(o)}</div>`;
 }
 const act = (o, a, label, style = '') => `<button class="btn ${style}" data-do="act" data-v="${a}" data-id="${o.id}">${label}</button>`;
 const getOrders = () => db.from('orders').select('*').order('created_at', { ascending: false }).limit(100);
 
 async function orders() {
+  await loadMyReviews();
   const list = await run(getOrders().eq('customer_id', me.id));
   if (tab !== 'orders') return;
   app.innerHTML = `<h2>My orders</h2>` + (list.map(o => orderCard(o,
@@ -253,6 +279,7 @@ function shopButtons(o) {
 
 async function shop() {
   const v = await run(db.from('vendors').select('*, items(*)').eq('id', me.id).maybeSingle());
+  await loadMyReviews();
   const list = v ? await run(getOrders().eq('vendor_id', me.id)) : [];
   if (tab !== 'work') return;
   const form = `<div class="card"><h3>Your details</h3>
@@ -287,10 +314,11 @@ async function shop() {
 }
 
 async function jobs() {
+  await loadMyReviews();
   const all = await run(getOrders());
   if (tab !== 'work') return;
   const mine = all.filter(o => o.rider_id === me.id), open = all.filter(o => !o.rider_id && RIDER.includes(o.service) && ['accepted', 'ready'].includes(o.status) && o.customer_id !== me.id);
-  app.innerHTML = `<h2>Available jobs</h2>` + (open.map(o => orderCard(o, act(o, 'claim', 'Take this job'))).join('') || '<div class="card">No jobs right now.</div>') +
+  app.innerHTML = liveCard() + `<h2>Available jobs</h2>` + (open.map(o => orderCard(o, liveOk ? act(o, 'claim', 'Take this job') : '<p class="m">Turn on live location to take this job.</p>')).join('') || '<div class="card">No jobs right now.</div>') +
     `<h2>My jobs</h2>` + (mine.map(o => {
       let b = '';
       if (o.status === 'accepted') b = '<p class="m">Waiting for the vendor to finish.</p>';
@@ -331,7 +359,7 @@ function drawAdmin() {
     const v = vendors.find(x => x.id === p.id);
     return `<div class="row find" data-text="${esc([p.full_name, p.phone, p.role, v?.business_name].join(' ').toLowerCase())}"><span><b>${esc(p.full_name || 'No name')}</b> · ${p.role}
       ${v ? `<br>${vIcon(v)} ${esc(v.business_name)} · ${vKind(v)}` : ''}<br><a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
-      ${['vendor', 'rider'].includes(p.role) ? `<button class="btn ${p.approved ? 'r' : ''}" data-do="approve" data-id="${p.id}" data-v="${!p.approved}">${p.approved ? 'Suspend' : 'Approve'}</button>` : ''}</div>`;
+      ${['vendor', 'rider'].includes(p.role) ? `<button class="btn ${p.approved ? 'r' : ''}" data-do="approve" data-id="${p.id}" data-v="${!p.approved}">${p.approved ? 'Unapprove' : 'Approve'}</button>` : ''}${accountControls(p)}</div>`;
   };
   const listingCard = v => `<div class="card"><h3>${vIcon(v)} ${esc(v.business_name)}</h3><p><b>${esc(v.title)}</b></p><p>${esc(v.description)}</p>
     <p class="m">${v.items.map(i => `${esc(i.name)} ${money(i.price)}`).join(', ') || 'No prices added yet'}</p>
@@ -389,11 +417,272 @@ function downloadOrders() {
   link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/* ---------- Ratings ---------- */
+let ratings = {}, myReviews = new Set();
+// Everyone starts in good standing: three starting 4-star votes, which real reviews then outweigh.
+function standing(count = 0, total = 0) {
+  const score = (Number(total) + 12) / (Number(count) + 3);
+  const [name, style] = score >= 4.5 ? ['Excellent', 'top'] : score >= 3.5 ? ['Good standing', 'good'] : score >= 2.5 ? ['Fair', 'fair'] : ['Low rating', 'low'];
+  return { name, style, note: Number(count) ? `${(total / count).toFixed(1)}★ from ${count} review${count > 1 ? 's' : ''}` : 'No reviews yet' };
+}
+const badge = (count, total) => { const s = standing(count, total); return `<span class="tag ${s.style}">${s.name}</span>`; };
+const loadMyReviews = async () => {
+  const rows = await run(db.from('reviews').select('order_id, subject_id').eq('reviewer_id', me.id));
+  myReviews = new Set((Array.isArray(rows) ? rows : []).map(r => r.order_id + ':' + r.subject_id));
+};
+function rateButtons(o) {
+  if (!me || o.status !== 'delivered') return '';
+  const parties = [[o.customer_id, o.customer_name], [o.vendor_id, o.vendor_name], [o.rider_id, o.rider_name]];
+  if (!parties.some(p => p[0] === me.id)) return '';
+  return parties.filter(([id]) => id && id !== me.id && !myReviews.has(o.id + ':' + id)).map(([id, name]) => `<details class="rate"><summary>⭐ Rate ${esc(name)}</summary>
+    <label for="st-${o.id}-${id}">Stars</label><select id="st-${o.id}-${id}"><option value="">Choose</option><option value="5">★★★★★ Excellent</option><option value="4">★★★★ Good</option><option value="3">★★★ Fair</option><option value="2">★★ Poor</option><option value="1">★ Very poor</option></select>
+    <label for="cm-${o.id}-${id}">Comment (optional)</label><input id="cm-${o.id}-${id}" maxlength="200">
+    <button class="btn" data-do="review" data-id="${o.id}" data-v="${id}">Send review</button></details>`).join('');
+}
+
+/* ---------- Community: chat and members ---------- */
+let communityView = 'chat', members = [], memberFilter = 'all';
+const chatBox = () => `<div class="card chat"><h3>💬 OkoConnect chat <span class="live">● live</span></h3><div id="chat" aria-live="polite"><p class="m">Loading…</p></div>
+  <div class="say"><input id="chatText" maxlength="300" placeholder="Write a comment…" aria-label="Write a comment"><button class="btn" data-do="send">Send</button></div>
+  <p class="m">Everyone signed in can see this. Don't post private details.</p></div>`;
+const bubble = m => `<div class="msg ${m.user_id === me.id ? 'mine' : ''}" data-msg="${m.id}">
+  <button class="who" data-do="member" data-v="${m.user_id}">${esc(m.name)}</button><span>${esc(m.body)}</span>
+  <small>${new Date(m.created_at).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' })}${me.role === 'admin' ? ` <button data-do="delMsg" data-id="${m.id}" aria-label="Delete message">✕</button>` : ''}</small></div>`;
+const toLatest = () => { const c = $('chat'); if (c) c.scrollTop = c.scrollHeight; };
+async function loadChat() {
+  const rows = await run(db.from('messages').select('*').order('id', { ascending: false }).limit(60));
+  const box = $('chat'); if (!box) return;
+  box.innerHTML = (Array.isArray(rows) ? rows.reverse() : []).map(bubble).join('') || '<p class="m empty">No comments yet. Say hello!</p>';
+  toLatest();
+  $('chatText').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) actions.send(); };
+}
+function newMessage({ new: m }) {
+  const box = $('chat');
+  if (!box || box.querySelector(`[data-msg="${m.id}"]`)) return;
+  box.querySelector('.empty')?.remove();
+  box.insertAdjacentHTML('beforeend', bubble(m));
+  toLatest();
+}
+
+const ROLE_NAMES = { customer: 'Customer', vendor: 'Vendor', rider: 'Rider' };
+const avatar = name => `<span class="av">${esc((name || '?').trim().charAt(0).toUpperCase())}</span>`;
+const memberRow = m => `<button class="member" data-do="member" data-v="${m.id}" data-role="${m.role}" data-text="${esc([m.full_name, m.business_name, m.title, NAMES[m.service], m.role].join(' ').toLowerCase())}">
+  ${avatar(m.full_name)}<span><b>${esc(m.full_name)}</b><br><small>${ROLE_NAMES[m.role]}${m.business_name ? ' · ' + esc(m.business_name) : ''}</small></span>${badge(m.reviews, m.stars)}</button>`;
+
+async function community() {
+  const pills = `<div class="pills">${[['chat', 'Chat'], ['members', 'Members']].map(([k, t]) => `<button class="chip ${k === communityView ? 'on' : ''}" data-do="communityGo" data-v="${k}">${t}</button>`).join('')}</div>`;
+  if (communityView === 'chat') { app.innerHTML = pills + chatBox(); return loadChat(); }
+  const rows = await run(db.rpc('member_list'));
+  if (tab !== 'community') return;
+  members = Array.isArray(rows) ? rows : [];
+  app.innerHTML = pills + `<input id="find" type="search" placeholder="Search members" aria-label="Search members">
+    <div class="pills" style="padding-top:10px">${[['all', 'All'], ['vendor', 'Vendors'], ['rider', 'Riders'], ['customer', 'Customers']].map(([k, t]) => `<button class="chip ${k === memberFilter ? 'on' : ''}" data-do="memberFilter" data-v="${k}">${t}</button>`).join('')}</div>
+    <div id="people">${members.map(memberRow).join('') || '<div class="card">No members yet.</div>'}</div>`;
+  $('find').addEventListener('input', filterMembers);
+  filterMembers();
+}
+function filterMembers() {
+  const q = val('find').toLowerCase();
+  app.querySelectorAll('.member').forEach(el => el.hidden = !(el.dataset.text.includes(q) && (memberFilter === 'all' || el.dataset.role === memberFilter)));
+}
+async function showMember(id) {
+  if (!me) return say('Sign in to see profiles');
+  if (!members.some(m => m.id === id)) { const rows = await run(db.rpc('member_list')); members = Array.isArray(rows) ? rows : []; }
+  const m = members.find(x => x.id === id);
+  if (!m) return say('This profile is not available');
+  const rows = await run(db.rpc('member_reviews', { p_subject: id }));
+  const s = standing(m.reviews, m.stars);
+  tab = 'community'; communityView = 'profile'; drawNav();
+  app.innerHTML = `<button class="btn s" data-do="communityGo" data-v="members">‹ Members</button>
+    <div class="card profile">${avatar(m.full_name)}<h2>${esc(m.full_name)}</h2><p>${ROLE_NAMES[m.role]}${m.business_name ? ' · ' + esc(m.business_name) : ''}${m.service ? ' · ' + esc(m.service === 'other' ? m.title : NAMES[m.service]) : ''}</p>
+      <p>${badge(m.reviews, m.stars)}</p><p class="m">${s.note} · Joined ${new Date(m.joined).toLocaleDateString('en-NG', { month: 'long', year: 'numeric' })}</p></div>
+    <h2>Reviews</h2>` + ((Array.isArray(rows) ? rows : []).map(r => `<div class="card"><p><b>${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)}</b></p>${r.comment ? `<p>${esc(r.comment)}</p>` : ''}
+      <p class="m">${esc(r.reviewer)} · ${ROLE_NAMES[r.reviewer_role] || 'Admin'}${r.hidden ? ' · Hidden' : ''}</p>${me.role === 'admin' ? `<button class="btn s" data-do="hideReview" data-id="${r.id}" data-v="${!r.hidden}">${r.hidden ? 'Show' : 'Hide'}</button>` : ''}</div>`).join('') || '<div class="card">No reviews yet.</div>');
+  app.dataset.member = id;
+  scrollTo(0, 0);
+}
+
+/* ---------- Announcements and notifications ---------- */
+let notices = [], readIds = new Set();
+async function loadNotices() {
+  const [rows, reads] = await Promise.all([
+    run(db.from('announcements').select('*').order('id', { ascending: false }).limit(50)),
+    run(db.from('announcement_reads').select('announcement_id'))
+  ]);
+  notices = Array.isArray(rows) ? rows : [];
+  readIds = new Set((Array.isArray(reads) ? reads : []).map(r => r.announcement_id));
+  countUnread();
+}
+function countUnread() {
+  const n = notices.filter(x => !readIds.has(x.id)).length, dot = $('unread');
+  if (!dot) return;
+  dot.textContent = n > 9 ? '9+' : n; dot.hidden = !n;
+  $('bell').setAttribute('aria-label', n ? `Announcements, ${n} unread` : 'Announcements');
+}
+const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+async function news() {
+  await loadNotices();
+  if (tab !== 'news') return;
+  const sub = canPush() ? await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() : null;
+  const on = sub && Notification.permission === 'granted';
+  app.innerHTML = `<h2>📢 Announcements</h2>` +
+    (on ? '' : `<div class="card">${canPush() ? '<p>Get announcements on your phone, even when the app is closed.</p><button class="btn w" data-do="pushOn">Turn on notifications</button>'
+      : '<p class="m">To get phone notifications, install the app first, then open it from your home screen.</p>'}</div>`) +
+    (me.role === 'admin' ? `<div class="card"><h3>Send to everyone</h3><label for="atitle">Title</label><input id="atitle" maxlength="80">
+      <label for="abody">Message</label><textarea id="abody" rows="3" maxlength="500"></textarea><button class="btn w" data-do="announce">Send announcement</button></div>` : '') +
+    (notices.map(x => `<details class="card news ${readIds.has(x.id) ? '' : 'new'}" data-id="${x.id}"><summary><span class="dot"></span><b>${esc(x.title)}</b><small>${new Date(x.created_at).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short' })} · <span class="state">${readIds.has(x.id) ? 'Read' : 'Unread'}</span></small></summary>
+      <p>${esc(x.body)}</p>${me.role === 'admin' ? `<button class="btn r" data-do="delNotice" data-id="${x.id}">Delete</button>` : ''}</details>`).join('') || '<div class="card">No announcements yet.</div>');
+  // Opening an announcement marks it as read.
+  app.querySelectorAll('details.news').forEach(d => d.addEventListener('toggle', async () => {
+    const id = Number(d.dataset.id);
+    if (!d.open || readIds.has(id)) return;
+    const { error } = await db.from('announcement_reads').insert({ announcement_id: id });
+    if (error && error.code !== '23505') return say(error.message);
+    readIds.add(id); d.classList.remove('new'); d.querySelector('.state').textContent = 'Read'; countUnread();
+  }));
+}
+const keyBytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+async function savePush(sub) {
+  const j = sub.toJSON();
+  await run(db.rpc('save_push', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth }));
+}
+async function callAnnounce(payload) {
+  const { data, error } = await db.functions.invoke('announce', { body: payload });
+  if (error) {
+    const why = await error.context?.json?.().catch(() => null);
+    say(why?.error || 'Could not reach the server'); throw error;
+  }
+  return data;
+}
+
+/* ---------- Rider live location ---------- */
+let watchId = null, lastSent = 0, liveOk = false, wakeLock = null;
+const keepAwake = async () => { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) { /* not supported */ } };
+function startSharing() {
+  if (watchId !== null) return;
+  if (!navigator.geolocation) return say('This phone cannot share location');
+  keepAwake();
+  let last = null;
+  const send = async () => {
+    if (!last) return;
+    lastSent = Date.now();
+    const { error } = await db.rpc('share_location', { p_lat: last.latitude, p_lng: last.longitude, p_accuracy: last.accuracy });
+    if (error) return say(error.message);
+    if (!liveOk) { liveOk = true; if (tab === 'work') show(); }
+  };
+  watchId = navigator.geolocation.watchPosition(p => { last = p.coords; if (Date.now() - lastSent > 8000) send(); },
+    e => { if (e.code === 1) { stopSharing(); say('Location is blocked. Allow it in your browser settings.'); } else say('Looking for your location…'); },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+  // A rider standing still gets no new positions, so repeat the last one.
+  startSharing.beat = setInterval(() => { if (Date.now() - lastSent > 45000) send(); }, 15000);
+}
+function stopSharing(forget) {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  clearInterval(startSharing.beat); wakeLock?.release?.(); watchId = null; lastSent = 0; liveOk = false;
+  if (forget) { try { localStorage.removeItem('okoLive'); } catch (e) {} db.rpc('stop_location').then(() => {}); }
+  if (tab === 'work') show();
+}
+const wasSharing = () => { try { return localStorage.getItem('okoLive') === me.id; } catch (e) { return false; } };
+document.addEventListener('visibilitychange', () => { if (!document.hidden && watchId !== null) keepAwake(); });
+
+const liveCard = () => watchId !== null
+  ? `<div class="card livecard"><h3><span class="live">●</span> ${liveOk ? 'Live location is ON' : 'Finding your location…'}</h3><p class="m">Keep OkoConnect open on your screen while you ride. Tracking pauses if you switch apps or lock the phone.</p><button class="btn s" data-do="liveOff">Go offline</button></div>`
+  : `<div class="card"><h3>📍 Turn on live location to take jobs</h3><p class="m">While you are on a job, the customer, the vendor and the admin can see where you are on a map. It is removed when the job ends.</p>
+     <label class="check"><input type="checkbox" id="consent"> I agree that OkoConnect may collect and show my live location.</label><button class="btn w" data-do="liveOn">Turn on live location</button></div>`;
+
+/* ---------- Tracking map ---------- */
+let trackId = null, trackMap = null, trackPin = null, trackTimer = null, trackChannel = null;
+function loadMapTools() {
+  if (window.L) return Promise.resolve();
+  const base = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/';
+  if (!$('leafletcss')) document.head.insertAdjacentHTML('beforeend', `<link id="leafletcss" rel="stylesheet" href="${base}leaflet.min.css">`);
+  return new Promise((ok, fail) => {
+    const s = Object.assign(document.createElement('script'), { src: base + 'leaflet.min.js', onload: ok, onerror: () => { s.remove(); fail(new Error('Map did not load')); } });
+    document.head.append(s);
+  });
+}
+function stopTracking() {
+  clearInterval(trackTimer); trackTimer = null;
+  if (trackChannel) db.removeChannel(trackChannel);
+  trackChannel = null; trackMap?.remove(); trackMap = trackPin = null;
+}
+async function track() {
+  stopTracking();
+  app.innerHTML = `<button class="btn s" data-do="tab" data-v="${me.role === 'customer' ? 'orders' : 'work'}">‹ Back</button>
+    <div class="card" id="trackInfo" style="margin-top:12px"><p class="m">Loading…</p></div><div id="map"></div><p class="m" id="trackAge"></p>`;
+  trackChannel = db.channel('track-' + trackId).on('postgres_changes', { event: '*', schema: 'public', table: 'order_locations', filter: 'order_id=eq.' + trackId }, refreshTrack).subscribe();
+  trackTimer = setInterval(refreshTrack, 10000);
+  try { await loadMapTools(); } catch (e) { say('The map could not load. Check your internet.'); }
+  await refreshTrack();
+}
+async function refreshTrack() {
+  if (tab !== 'track' || !$('map')) return stopTracking();
+  const o = await run(db.from('orders').select('*').eq('id', trackId).single());
+  const loc = await run(db.from('order_locations').select('*').eq('order_id', trackId).maybeSingle());
+  if (tab !== 'track' || !$('map')) return;
+  const steps = ['Rider assigned', 'Ready for pickup', 'On the way', 'Delivered'];
+  const step = o.status === 'delivered' ? 3 : o.status === 'picked' ? 2 : o.status === 'ready' ? 1 : 0;
+  $('trackInfo').innerHTML = `<h3>#${o.number} ${NAMES[o.service]} · ${label(o)}</h3>
+    ${o.rider_name ? `<p>Rider: <b>${esc(o.rider_name)}</b> <a href="tel:${esc(o.rider_phone)}">${esc(o.rider_phone)}</a></p>` : '<p>No rider yet.</p>'}
+    <p class="m">From: ${esc(o.pickup)}<br>To: ${esc(o.dropoff)}</p><ol class="steps-line">${steps.map((s, i) => `<li class="${i <= step ? 'done' : ''}">${s}</li>`).join('')}</ol>`;
+  if (!loc) { $('trackAge').textContent = o.status === 'delivered' ? 'This trip has ended.' : 'Waiting for the rider’s location…'; return; }
+  const mins = Math.floor((Date.now() - new Date(loc.updated_at)) / 60000);
+  $('trackAge').textContent = mins < 1 ? 'Live: updated just now' : `Last seen ${mins} min ago. The rider may have poor network or a locked phone.`;
+  if (!window.L) return;
+  const at = [loc.lat, loc.lng];
+  if (!trackMap) {
+    trackMap = L.map('map').setView(at, 16);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(trackMap);
+    trackPin = L.marker(at, { icon: L.divIcon({ className: 'bike', html: '🏍️', iconSize: [40, 40], iconAnchor: [20, 20] }) }).addTo(trackMap);
+  } else { trackPin.setLatLng(at); if (!trackMap.getBounds().pad(-0.15).contains(at)) trackMap.panTo(at); }
+}
+
+/* ---------- Restricted accounts ---------- */
+const BLOCKED = {
+  frozen: ['🧊', 'Your account is frozen', 'It is on hold for now. You cannot order, sell, ride or chat until the admin unfreezes it.'],
+  suspended: ['⛔', 'Your account is suspended', 'You cannot use OkoConnect with this account while it is suspended.'],
+  removed: ['🚫', 'Your account has been removed', 'This account has been closed by the admin and can no longer be used.']
+};
+function showBlocked() {
+  const [icon, title, text] = BLOCKED[me.status];
+  nav.innerHTML = ''; $('bell').hidden = true; $('who').textContent = '';
+  app.innerHTML = `<div class="card profile"><p style="font-size:56px">${icon}</p><h2>${title}</h2><p>${text}</p>
+    ${me.status_reason ? `<p><b>Reason:</b> ${esc(me.status_reason)}</p>` : ''}<p class="m">If you think this is a mistake, contact the OkoConnect admin.</p>
+    <button class="btn w" data-do="signout">Sign out</button></div>`;
+}
+// Notice a freeze or restore while the app is already open.
+async function checkStatus() {
+  if (!me || document.hidden) return;
+  const { data } = await db.from('profiles').select('status').eq('id', me.id).maybeSingle();
+  if (data?.status && data.status !== me.status) location.reload();
+}
+function accountControls(p) {
+  if (p.role === 'admin') return '';
+  const status = p.status || 'active';
+  const button = (to, text, style) => status === to ? '' : `<button class="btn ${style}" data-do="account" data-id="${p.id}" data-v="${to}">${text}</button>`;
+  return `<details class="rate manage"><summary>Manage account${status === 'active' ? '' : ` <span class="tag cancelled">${status}</span>`}</summary>
+    <label for="why-${p.id}">Reason (the user will see this)</label><input id="why-${p.id}" maxlength="300" value="${esc(p.status_reason)}">
+    ${button('active', 'Restore', '')}${button('frozen', 'Freeze', 's')}${button('suspended', 'Suspend', 'r')}${button('removed', 'Remove', 'r')}</details>`;
+}
+
+/* ---------- Install button ---------- */
+let installPrompt = null;
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const onApple = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; });
+addEventListener('appinstalled', () => { $('install').hidden = true; });
+$('install').hidden = installed();
+
 /* ---------- Account ---------- */
 async function account() {
   if (me) {
-    app.innerHTML = `<div class="card"><h3>${esc(me.full_name)}</h3><p>${esc(user.email)}<br>${esc(me.phone)}</p><p class="m">Account type: ${me.role}</p>
+    app.innerHTML = `<div class="card"><h3>${esc(me.full_name)}</h3><p>${esc(user.email)}<br>${esc(me.phone)}</p><p class="m">Account type: ${me.role}</p><div id="myRating"></div>
       <button class="btn s w" data-do="signout">Sign out</button></div>`;
+    if (me.role !== 'admin') {
+      const rows = await run(db.rpc('member_reviews', { p_subject: me.id }));
+      const shown = (Array.isArray(rows) ? rows : []), total = shown.reduce((t, r) => t + r.stars, 0);
+      if ($('myRating')) $('myRating').innerHTML = `<p>${badge(shown.length, total)} <span class="m">${standing(shown.length, total).note}</span></p>`;
+    }
     return;
   }
   app.innerHTML = `<div class="card"><h2>${signup ? 'Create account' : 'Sign in'}</h2>
@@ -408,7 +697,24 @@ async function account() {
 
 /* ---------- Buttons ---------- */
 const actions = {
-  tab: v => { tab = v; show(); },
+  tab: v => { tab = v; if (v === 'community' && communityView === 'profile') communityView = 'members'; show(); },
+  communityGo: v => { communityView = v; show(); },
+  memberFilter: v => { memberFilter = v; app.querySelectorAll('[data-do=memberFilter]').forEach(b => b.classList.toggle('on', b.dataset.v === v)); filterMembers(); },
+  member: id => showMember(id),
+  send: async () => {
+    const box = $('chatText'), text = box.value.trim();
+    if (!text) return;
+    await run(db.rpc('send_message', { p_body: text }));
+    box.value = ''; await loadChat(); $('chatText')?.focus();
+  },
+  delMsg: async (v, id) => { if (confirm('Delete this comment for everyone?')) { await run(db.from('messages').delete().eq('id', id)); await loadChat(); } },
+  review: async (subject, order) => {
+    const stars = Number($(`st-${order}-${subject}`).value);
+    if (!stars) return say('Choose the stars');
+    await run(db.rpc('leave_review', { p_order: order, p_subject: subject, p_stars: stars, p_comment: val(`cm-${order}-${subject}`) }));
+    say('Thanks for your review'); show();
+  },
+  hideReview: async (v, id) => { await run(db.rpc('hide_review', { p_review: id, p_hidden: v === 'true' })); members = []; await showMember(app.dataset.member); },
   service: async v => { service = v; cart = null; await home(); $('list')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); },
   shop: async (v, id) => { service = id; cart = null; await home(); $('v-' + v)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); },
   join: v => { signup = true; joinAs = v; tab = 'account'; show(); scrollTo(0, 0); },
@@ -441,7 +747,50 @@ const actions = {
     }
     location.reload();
   },
-  signout: async () => { await db.auth.signOut(); location.reload(); },
+  signout: async () => {
+    if (watchId !== null) { stopSharing(); await db.rpc('stop_location'); }
+    // Stop this phone getting notifications for the account that is leaving.
+    try {
+      const s = canPush() && await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+      if (s) { await db.rpc('drop_push', { p_endpoint: s.endpoint }); await s.unsubscribe(); }
+    } catch (e) { console.error(e); }
+    await db.auth.signOut(); location.reload();
+  },
+  track: (v, id) => { trackId = id; tab = 'track'; show(); scrollTo(0, 0); },
+  liveOn: () => {
+    if (!$('consent').checked) return say('Tick the box to agree first');
+    try { localStorage.setItem('okoLive', me.id); } catch (e) {}
+    startSharing(); show();
+  },
+  liveOff: () => stopSharing(true),
+  account: async (status, id) => {
+    const words = { active: 'Restore this account?', frozen: 'Freeze this account?', suspended: 'Suspend this account?', removed: 'Remove this account? The user will be told it has been removed.' };
+    if (!confirm(words[status])) return;
+    await run(db.rpc('set_account_status', { p_user: id, p_status: status, p_reason: val('why-' + id) }));
+    say('Account updated'); show();
+  },
+  news: () => { tab = 'news'; show(); scrollTo(0, 0); },
+  pushOn: async () => {
+    if (await Notification.requestPermission() !== 'granted') return say('Notifications are blocked. Allow them in your browser settings.');
+    const { key } = await callAnnounce({ action: 'key' });
+    const reg = await navigator.serviceWorker.ready;
+    await savePush(await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }));
+    say('Notifications are on'); show();
+  },
+  announce: async () => {
+    const title = val('atitle'), body = val('abody');
+    if (!title || !body) return say('Add a title and a message');
+    if (!confirm('Send this to everyone?')) return;
+    const { sent } = await callAnnounce({ action: 'send', title, body });
+    say(`Sent. ${sent} phone${sent === 1 ? '' : 's'} notified`); show();
+  },
+  delNotice: async (v, id) => { if (confirm('Delete this announcement?')) { await run(db.from('announcements').delete().eq('id', id)); show(); } },
+  install: async () => {
+    if (installPrompt) { installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; return; }
+    alert(onApple() ? 'On iPhone or iPad:\n1. Open this page in Safari\n2. Tap the Share button\n3. Tap "Add to Home Screen"'
+      : 'Open your browser menu (⋮), then tap "Install app" or "Add to Home screen".');
+  },
+  installHide: () => { $('install').hidden = true; },
   saveShop: async () => {
     const other = val('bservice') === 'other';
     const row = { business_name: val('bname'), service: val('bservice'), address: val('baddr'), is_open: val('bopen') === '1',
