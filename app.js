@@ -72,6 +72,14 @@ const SLIDES = [
 ];
 const sparkles = Array.from({ length: 28 }, (_, i) =>
   `<span style="left:${(i * 37) % 100}%;top:${(i * 53) % 92}%;animation-delay:${(i % 9) * .35}s;font-size:${9 + (i % 4) * 5}px">✦</span>`).join('');
+// Decorative 3D shapes, drawn as vectors so they stay sharp and light.
+const SHAPES = {
+  cube: '<path fill="#ffe08a" d="M50 6 92 28 50 50 8 28Z"/><path fill="#f2a900" d="M8 28 50 50 50 96 8 73Z"/><path fill="#b97700" d="M92 28 50 50 50 96 92 73Z"/>',
+  ball: '<defs><radialGradient id="gb" cx=".35" cy=".3" r=".75"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="#ff8fc7"/><stop offset="1" stop-color="#7a1f6b"/></radialGradient></defs><circle cx="50" cy="50" r="44" fill="url(#gb)"/>',
+  ring: '<defs><linearGradient id="gr" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9ffcf0"/><stop offset="1" stop-color="#2464d6"/></linearGradient></defs><ellipse cx="50" cy="50" rx="38" ry="27" fill="none" stroke="url(#gr)" stroke-width="17"/><path d="M15 43C20 30 40 23 58 24" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="4" stroke-linecap="round"/>',
+  cone: '<path fill="#c9b6ff" d="M50 6 12 76Q30 92 50 92Z"/><path fill="#6a48c9" d="M50 6 88 76Q70 92 50 92Z"/>'
+};
+const shapes = ['cube', 'ball', 'ring', 'cone', 'ball', 'cube'].map((k, i) => `<svg class="shape p${i}" viewBox="0 0 100 100">${SHAPES[k]}</svg>`).join('');
 const chip = k => `<button class="chip" data-do="service" data-v="${k}">${ICONS[k]} ${NAMES[k]}</button>`;
 // Each row is written twice so the scrolling loop has no gap.
 const marquee = (keys, back) => `<div class="marquee ${back ? 'back' : ''}"><div>${keys.map(chip).join('').repeat(2)}</div></div>`;
@@ -96,6 +104,7 @@ async function home() {
       <button class="btn" data-do="service" data-v="${k}">${cta}</button><i aria-hidden="true">${ICONS[k]}</i></div>`).join('') +
     `</div><button class="arrow l" data-do="slide" data-v="-1" aria-label="Previous">‹</button><button class="arrow n" data-do="slide" data-v="1" aria-label="Next">›</button>
     ${me ? '' : `<div class="sparkles" aria-hidden="true">${sparkles}</div>`}
+    <div class="shapes" aria-hidden="true">${shapes}</div>
     <div class="dots">${SLIDES.map((s, n) => `<button data-do="dot" data-v="${n}" aria-label="Slide ${n + 1}"></button>`).join('')}</div></section>
     <div class="search"><input id="q" type="search" placeholder="Search food, repairs, hire…" aria-label="Search"><button class="btn" data-do="search">Search</button></div>
     <div class="grid">${Object.keys(NAMES).map(k => `<button class="tile ${service === k ? 'on' : ''}" data-do="service" data-v="${k}"><i>${ICONS[k]}</i>${NAMES[k]}</button>`).join('')}</div>
@@ -133,7 +142,7 @@ const slider = () => app.querySelector('.slides');
 const current = s => Math.round(s.scrollLeft / s.clientWidth);
 function goSlide(n) {
   const s = slider(); if (!s) return;
-  s.scrollTo({ left: ((n + SLIDES.length) % SLIDES.length) * s.clientWidth, behavior: 'smooth' });
+  s.scrollTo({ left: n * s.clientWidth, behavior: 'smooth' });
 }
 // Phones swipe natively; this adds mouse dragging on computers.
 function dragScroll(el) {
@@ -149,14 +158,31 @@ function dragScroll(el) {
   el.addEventListener('click', e => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
 }
 function setupSlides() {
-  const s = slider(), dots = [...app.querySelectorAll('.dots button')];
+  const s = slider(), dots = [...app.querySelectorAll('.dots button')], total = SLIDES.length;
+  [...s.children].forEach((c, i) => c.dataset.n = i);
+  // Endless loop: a copy of the last slide goes first, and a copy of the first goes last.
+  const before = s.lastElementChild.cloneNode(true), after = s.firstElementChild.cloneNode(true);
+  s.prepend(before); s.append(after);
+  const jump = i => s.scrollTo({ left: i * s.clientWidth, behavior: 'instant' });
+  let shown = 0, settle, touching = false;
   const mark = () => {
-    const n = current(s);
-    dots.forEach((d, i) => d.classList.toggle('on', i === n));
-    [...s.children].forEach((c, i) => c.classList.toggle('on-screen', i === n));
+    shown = (current(s) - 1 + total) % total;
+    dots.forEach((d, i) => d.classList.toggle('on', i === shown));
+    [...s.children].forEach(c => c.classList.toggle('on-screen', Number(c.dataset.n) === shown));
   };
-  s.addEventListener('scroll', mark, { passive: true });
-  mark(); dragScroll(s);
+  // Once a swipe stops on a copy, switch to the real slide without any visible movement.
+  const wrap = () => {
+    if (touching || s.classList.contains('drag')) return;
+    const i = current(s);
+    if (Math.abs(s.scrollLeft - i * s.clientWidth) > 2) return;
+    if (i === 0) jump(total); else if (i === total + 1) jump(1);
+  };
+  const later = () => { clearTimeout(settle); settle = setTimeout(wrap, 120); };
+  s.addEventListener('scroll', () => { mark(); later(); }, { passive: true });
+  s.addEventListener('touchstart', () => touching = true, { passive: true });
+  ['touchend', 'touchcancel'].forEach(t => s.addEventListener(t, () => { touching = false; later(); }, { passive: true }));
+  jump(1); mark(); dragScroll(s);
+  new ResizeObserver(() => jump(shown + 1)).observe(s);
   // Auto-slide, pausing while the visitor is touching or pointing at it.
   let held = false, resume = 0;
   const hold = () => held = true, free = () => { held = false; resume = Date.now() + 4000; };
@@ -276,24 +302,91 @@ async function jobs() {
     }).join('') || '<div class="card">You have not taken a job yet.</div>');
 }
 
+let adminView = 'home', orderFilter = 'open', adminData = { list: [], people: [], vendors: [] };
+const isOpen = o => !['delivered', 'cancelled'].includes(o.status);
+const FILTERS = { open: ['Open', isOpen], unpaid: ['Unpaid', o => !o.paid && o.status !== 'cancelled'], delivered: ['Completed', o => o.status === 'delivered'], cancelled: ['Cancelled', o => o.status === 'cancelled'], all: ['All', () => true] };
+const finder = text => `<input id="find" type="search" placeholder="${text}" aria-label="${text}">`;
+const stat = (n, text, view, filter = '') => `<button class="stat" data-do="adminGo" data-v="${view}" data-id="${filter}"><b>${n}</b>${text}</button>`;
+
 async function admin() {
-  const people = await run(db.from('profiles').select('*').in('role', ['vendor', 'rider']).order('approved').order('created_at', { ascending: false }));
-  const list = await run(getOrders());
-  const custom = await run(db.from('vendors').select('*, items(*)').eq('service', 'other').order('listed'));
+  const [people, list, vendors] = await Promise.all([
+    run(db.from('profiles').select('*').order('created_at', { ascending: false }).limit(500)),
+    run(db.from('orders').select('*').order('created_at', { ascending: false }).limit(500)),
+    run(db.from('vendors').select('*, items(*)'))
+  ]);
   if (tab !== 'work') return;
-  app.innerHTML = (custom.length ? '<h2>Custom services</h2>' + custom.map(v => `<div class="card"><h3>${vIcon(v)} ${esc(v.business_name)}</h3><p><b>${esc(v.title)}</b></p><p>${esc(v.description)}</p>
-      <p class="m">${(v.items || []).map(i => `${esc(i.name)} ${money(i.price)}`).join(', ') || 'No prices added yet'}</p>
-      <button class="btn ${v.listed ? 'r' : ''}" data-do="listing" data-id="${v.id}" data-v="${!v.listed}">${v.listed ? 'Hide' : 'Approve listing'}</button></div>`).join('') : '') +
-    `<h2>Vendors and riders</h2><div class="card">` + (people.map(p => `<div class="row"><span>${esc(p.full_name)} · ${p.role}<br><a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
-      <button class="btn ${p.approved ? 'r' : ''}" data-do="approve" data-id="${p.id}" data-v="${!p.approved}">${p.approved ? 'Suspend' : 'Approve'}</button></div>`).join('') || 'No applications yet.') +
-    `</div><h2>Fees and bank</h2><div class="card">` +
-    FEES.map(k => `<label for="fee_${k}">${NAMES[k]} delivery fee (₦)</label><input id="fee_${k}" type="number" min="0" value="${fees['fee_' + k]}">`).join('') +
-    `<label for="bank">Bank details for transfers</label><input id="bank" maxlength="300" value="${esc(fees.bank_details)}" placeholder="Bank, account number, name">
-    <button class="btn w" data-do="saveFees">Save</button></div><h2>All orders</h2>` +
-    (list.map(o => orderCard(o,
-      (!o.paid && o.status !== 'cancelled' ? act(o, 'paid', 'Mark paid', 's') : '') +
-      (o.rider_id && ['accepted', 'ready'].includes(o.status) ? act(o, 'release', 'Remove rider', 's') : '') +
-      (!['delivered', 'cancelled'].includes(o.status) ? act(o, 'cancel', 'Cancel', 'r') : ''))).join('') || '<div class="card">No orders yet.</div>');
+  adminData = { people, list, vendors };
+  drawAdmin();
+}
+
+function drawAdmin() {
+  const { people, list, vendors } = adminData;
+  const waiting = people.filter(p => ['vendor', 'rider'].includes(p.role) && !p.approved);
+  const review = vendors.filter(v => v.service === 'other' && !v.listed);
+  const pending = waiting.length + review.length;
+  const menu = { home: 'Overview', approve: `Approvals${pending ? ` (${pending})` : ''}`, orders: 'Orders', people: 'People', settings: 'Settings' };
+  let body = '';
+
+  const personRow = p => {
+    const v = vendors.find(x => x.id === p.id);
+    return `<div class="row find" data-text="${esc([p.full_name, p.phone, p.role, v?.business_name].join(' ').toLowerCase())}"><span><b>${esc(p.full_name || 'No name')}</b> · ${p.role}
+      ${v ? `<br>${vIcon(v)} ${esc(v.business_name)} · ${vKind(v)}` : ''}<br><a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
+      ${['vendor', 'rider'].includes(p.role) ? `<button class="btn ${p.approved ? 'r' : ''}" data-do="approve" data-id="${p.id}" data-v="${!p.approved}">${p.approved ? 'Suspend' : 'Approve'}</button>` : ''}</div>`;
+  };
+  const listingCard = v => `<div class="card"><h3>${vIcon(v)} ${esc(v.business_name)}</h3><p><b>${esc(v.title)}</b></p><p>${esc(v.description)}</p>
+    <p class="m">${v.items.map(i => `${esc(i.name)} ${money(i.price)}`).join(', ') || 'No prices added yet'}</p>
+    <button class="btn ${v.listed ? 'r' : ''}" data-do="listing" data-id="${v.id}" data-v="${!v.listed}">${v.listed ? 'Hide' : 'Approve listing'}</button></div>`;
+
+  if (adminView === 'home') {
+    const today = list.filter(o => new Date(o.created_at).toDateString() === new Date().toDateString());
+    const sum = (rows, k) => rows.reduce((t, o) => t + o[k], 0);
+    const done = list.filter(o => o.status === 'delivered');
+    body = `<div class="stats">${stat(today.length, 'Orders today', 'orders', 'all')}${stat(list.filter(isOpen).length, 'Open orders', 'orders', 'open')}
+      ${stat(pending, 'Need approval', 'approve')}${stat(list.filter(FILTERS.unpaid[1]).length, 'Unpaid', 'orders', 'unpaid')}
+      ${stat(money(sum(done, 'total')), 'Completed value', 'orders', 'delivered')}${stat(money(sum(done, 'delivery_fee')), 'Delivery fees', 'orders', 'delivered')}
+      ${stat(people.filter(p => p.role === 'customer').length, 'Customers', 'people')}${stat(vendors.length, 'Businesses', 'people')}
+      ${stat(people.filter(p => p.role === 'rider' && p.approved).length, 'Active riders', 'people')}</div>`;
+  } else if (adminView === 'approve') {
+    body = (waiting.length ? `<h2>Vendors and riders</h2><div class="card">${waiting.map(personRow).join('')}</div>` : '') +
+      (review.length ? `<h2>Custom services</h2>` + review.map(listingCard).join('') : '') ||
+      '<div class="card">Nothing is waiting for you.</div>';
+  } else if (adminView === 'orders') {
+    const riders = people.filter(p => p.role === 'rider' && p.approved);
+    const rows = list.filter(FILTERS[orderFilter][1]);
+    body = `<div class="pills">${Object.entries(FILTERS).map(([k, f]) => `<button class="chip ${k === orderFilter ? 'on' : ''}" data-do="adminGo" data-v="orders" data-id="${k}">${f[0]}</button>`).join('')}</div>
+      ${finder('Search name, phone or order number')}<button class="btn s w" data-do="csv">Download these orders (spreadsheet)</button>` +
+      (rows.map(o => {
+        let b = (!o.paid && o.status !== 'cancelled' ? act(o, 'paid', 'Mark paid', 's') : '') +
+          (o.rider_id && ['accepted', 'ready'].includes(o.status) ? act(o, 'release', 'Remove rider', 's') : '') +
+          (isOpen(o) ? act(o, 'cancel', 'Cancel', 'r') : '');
+        if (!o.rider_id && RIDER.includes(o.service) && ['accepted', 'ready'].includes(o.status) && riders.length)
+          b += `<label for="r-${o.id}">Send a rider</label><select id="r-${o.id}">${riders.map(r => `<option value="${r.id}">${esc(r.full_name)} · ${esc(r.phone)}</option>`).join('')}</select><button class="btn" data-do="assign" data-id="${o.id}">Assign rider</button>`;
+        const text = esc(['#' + o.number, o.customer_name, o.phone, o.vendor_name, o.rider_name, NAMES[o.service]].join(' ').toLowerCase());
+        return `<div class="find" data-text="${text}"><p class="m">${new Date(o.created_at).toLocaleString('en-NG')}</p>${orderCard(o, b)}</div>`;
+      }).join('') || '<div class="card">No orders here.</div>');
+  } else if (adminView === 'people') {
+    body = finder('Search name, phone or business') + `<div class="card">${people.map(personRow).join('')}</div>` +
+      vendors.filter(v => v.service === 'other' && v.listed).map(listingCard).join('');
+  } else {
+    body = `<div class="card">` + FEES.map(k => `<label for="fee_${k}">${NAMES[k]} delivery fee (₦)</label><input id="fee_${k}" type="number" min="0" value="${fees['fee_' + k]}">`).join('') +
+      `<label for="bank">Bank details for transfers</label><input id="bank" maxlength="300" value="${esc(fees.bank_details)}" placeholder="Bank, account number, name">
+      <button class="btn w" data-do="saveFees">Save</button></div>`;
+  }
+  app.innerHTML = `<div class="pills">${Object.entries(menu).map(([k, t]) => `<button class="chip ${k === adminView ? 'on' : ''}" data-do="adminGo" data-v="${k}">${t}</button>`).join('')}</div>${body}`;
+  $('find')?.addEventListener('input', () => {
+    const q = val('find').toLowerCase();
+    app.querySelectorAll('.find').forEach(el => el.style.display = el.dataset.text.includes(q) ? '' : 'none');
+  });
+}
+
+function downloadOrders() {
+  // A leading quote stops spreadsheet apps running customer text as a formula.
+  const cell = v => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const rows = [['Order', 'Date', 'Service', 'Status', 'Customer', 'Phone', 'Provider', 'Rider', 'Address', 'Total', 'Delivery fee', 'Payment', 'Paid']]
+    .concat(adminData.list.filter(FILTERS[orderFilter][1]).map(o => [o.number, new Date(o.created_at).toLocaleString('en-NG'), NAMES[o.service], label(o), o.customer_name, o.phone, o.vendor_name, o.rider_name, o.dropoff, o.total, o.delivery_fee, o.payment_method, o.paid ? 'Yes' : 'No']));
+  const url = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
+  const link = Object.assign(document.createElement('a'), { href: url, download: 'okoconnect-orders.csv' });
+  link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /* ---------- Account ---------- */
@@ -320,7 +413,7 @@ const actions = {
   shop: async (v, id) => { service = id; cart = null; await home(); $('v-' + v)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); },
   join: v => { signup = true; joinAs = v; tab = 'account'; show(); scrollTo(0, 0); },
   slide: v => goSlide(current(slider()) + Number(v)),
-  dot: v => goSlide(Number(v)),
+  dot: v => goSlide(Number(v) + 1),
   search: () => { filterShops(); $('shops')?.scrollIntoView({ behavior: 'smooth' }); },
   swap: () => { signup = !signup; show(); },
   choose: v => {
@@ -367,6 +460,9 @@ const actions = {
   },
   toggle: async (v, id) => { await run(db.from('items').update({ available: v === 'true' }).eq('id', id)); show(); },
   remove: async (v, id) => { if (confirm('Remove this item?')) { await run(db.from('items').delete().eq('id', id)); show(); } },
+  adminGo: (v, id) => { adminView = v; if (id) orderFilter = id; drawAdmin(); scrollTo(0, 0); },
+  assign: async (v, id) => { await run(db.rpc('assign_rider', { p_order: id, p_rider: $('r-' + id).value })); say('Rider assigned'); show(); },
+  csv: () => downloadOrders(),
   listing: async (v, id) => { await run(db.rpc('set_listing', { p_vendor: id, p_listed: v === 'true' })); show(); },
   approve: async (v, id) => { await run(db.rpc('set_approval', { p_user: id, p_approved: v === 'true' })); show(); },
   saveFees: async () => {
