@@ -4,7 +4,21 @@ if (!window.supabase) { app.innerHTML = '<p>No internet connection. Check your d
 const db = supabase.createClient('https://myznyxyjdwkvwvjigxqj.supabase.co', 'sb_publishable_f7xIf3mbshBgVKH0r0mgyw_ezG6JiPU');
 
 let user = null, me = null, fees = {}, tab = '', service = '', signup = false, joinAs = 'customer';
-const NAMES = { food: 'Food', gas: 'Cooking gas', parcel: 'Parcel' };
+const SERVICES = {
+  food: ['Food', '🍲'], gas: ['Cooking gas', '🔥'], parcel: ['Parcel', '📦'],
+  powerbank: ['Power bank hire', '🔋'], solar: ['Solar gen hire', '☀️'], barber: ['Barber', '💈'],
+  electrician: ['Electrician', '💡'], genrepair: ['Gen engineer', '⚙️'], mechanic: ['Mechanic', '🔧'], other: ['Other services', '✨']
+};
+const NAMES = Object.fromEntries(Object.entries(SERVICES).map(([k, s]) => [k, s[0]]));
+const ICONS = Object.fromEntries(Object.entries(SERVICES).map(([k, s]) => [k, s[1]]));
+const RIDER = ['food', 'gas', 'parcel'], HIRE = ['powerbank', 'solar'], FEES = ['food', 'gas', 'parcel'];
+const CUSTOM_ICONS = ['✨', '💇', '🧺', '🖨️', '🧵', '🧹', '📸', '🎂', '🔨', '🚿', '📚', '🎵'];
+const HINTS = { powerbank: 'e.g. Power bank, 1 day', solar: 'e.g. 500W solar gen, 1 day, or 1000W solar gen, 1 day', barber: 'e.g. Home haircut', electrician: 'e.g. Socket repair visit', genrepair: 'e.g. Generator servicing', mechanic: 'e.g. Engine check at your location', food: 'e.g. Jollof rice and chicken', gas: 'e.g. 12.5kg refill', other: 'e.g. Name of one job and its price' };
+const NEED = { food: 'Note (optional)', gas: 'Note (optional)', parcel: 'What is in the parcel?', powerbank: 'When do you need it, and for how long?', solar: 'When do you need it, and what will it power?' };
+const label = (o) => o.status === 'delivered' && !RIDER.includes(o.service) ? (HIRE.includes(o.service) ? 'Returned' : 'Completed')
+  : o.status === 'picked' && HIRE.includes(o.service) ? 'On hire' : o.status === 'new' && !RIDER.includes(o.service) ? 'Waiting for provider' : STATUS[o.status];
+const vIcon = v => esc(v.service === 'other' ? v.icon : ICONS[v.service]);
+const vKind = v => esc(v.service === 'other' ? v.title : NAMES[v.service]);
 const STATUS = { new: 'Waiting for vendor', accepted: 'Accepted', ready: 'Ready for rider', picked: 'On the way', delivered: 'Delivered', cancelled: 'Cancelled' };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => '₦' + Number(n).toLocaleString('en-NG');
@@ -41,7 +55,7 @@ function show() {
   const tabs = [['home', 'Order']];
   if (me) {
     tabs.push(['orders', 'My orders']);
-    if (me.role !== 'customer') tabs.push(['work', { vendor: 'My shop', rider: 'Jobs', admin: 'Admin' }[me.role]]);
+    if (me.role !== 'customer') tabs.push(['work', { vendor: 'My business', rider: 'Jobs', admin: 'Admin' }[me.role]]);
   }
   tabs.push(['account', me ? 'Account' : 'Sign in']);
   nav.innerHTML = tabs.map(([k, t]) => `<button data-do="tab" data-v="${k}" class="${k === tab ? 'on' : ''}">${t}</button>`).join('');
@@ -49,7 +63,6 @@ function show() {
 }
 
 /* ---------- Customer ---------- */
-const ICONS = { food: '🍲', gas: '🔥', parcel: '📦' };
 const SLIDES = [
   ['food', 'Hot food, brought to your door', 'Order from kitchens around Oko.', 'Order food'],
   ['gas', 'Cooking gas finished?', 'Get a refill delivered without leaving home.', 'Order gas'],
@@ -63,11 +76,11 @@ async function home() {
     .filter(v => v.items.some(i => i.available));
   if (tab !== 'home') return;
   const shopCard = v => `<button class="shop" data-do="shop" data-v="${v.id}" data-id="${v.service}"
-      data-text="${esc([v.business_name, v.address, NAMES[v.service], ...v.items.map(i => i.name)].join(' ').toLowerCase())}">
-    <i>${ICONS[v.service]}</i><span><b>${esc(v.business_name)}</b><br><span class="m" style="padding:0">${NAMES[v.service]} · from ${money(Math.min(...v.items.filter(i => i.available).map(i => i.price)))}</span></span></button>`;
+      data-text="${esc([v.business_name, v.address, NAMES[v.service], v.title, v.description, ...v.items.map(i => i.name)].join(' ').toLowerCase())}">
+    <i>${vIcon(v)}</i><span><b>${esc(v.business_name)}</b><br><span class="m" style="padding:0">${vKind(v)} · from ${money(Math.min(...v.items.filter(i => i.available).map(i => i.price)))}</span></span></button>`;
   const joinCard = (role, icon, title, text) => `<button class="shop" data-do="join" data-v="${role}" data-text="${(title + ' ' + text).toLowerCase()}">
     <i>${icon}</i><span><b>${title}</b><br><span class="m" style="padding:0">${text}</span></span></button>`;
-  const joins = me ? '' : joinCard('vendor', '🍛', 'Sell food', 'List your kitchen') + joinCard('vendor', '🛢️', 'Sell cooking gas', 'List your gas shop') + joinCard('rider', '🏍️', 'Ride with us', 'Earn by delivering');
+  const joins = me ? '' : joinCard('vendor', '🍛', 'Sell food or gas', 'List your shop') + joinCard('vendor', '🛠️', 'Offer a service', 'Barber, repairs, hire and more') + joinCard('rider', '🏍️', 'Ride with us', 'Earn by delivering');
   const rail = vendors.map(shopCard).join('') + joins;
   const list = vendors.filter(v => v.service === service);
 
@@ -76,10 +89,10 @@ async function home() {
       <button class="btn" data-do="service" data-v="${k}">${cta}</button><i aria-hidden="true">${ICONS[k]}</i></div>`).join('') +
     `</div><button class="arrow l" data-do="slide" data-v="-1" aria-label="Previous">‹</button><button class="arrow n" data-do="slide" data-v="1" aria-label="Next">›</button>
     <div class="dots">${SLIDES.map((s, n) => `<button data-do="dot" data-v="${n}" aria-label="Slide ${n + 1}"></button>`).join('')}</div></section>
-    <div class="search"><input id="q" type="search" placeholder="Search food, gas or a shop" aria-label="Search"><button class="btn" data-do="search">Search</button></div>
+    <div class="search"><input id="q" type="search" placeholder="Search food, repairs, hire…" aria-label="Search"><button class="btn" data-do="search">Search</button></div>
     <div class="grid">${Object.keys(NAMES).map(k => `<button class="tile ${service === k ? 'on' : ''}" data-do="service" data-v="${k}"><i>${ICONS[k]}</i>${NAMES[k]}</button>`).join('')}</div>
     <div id="list"></div>
-    ${rail ? `<h2 id="shops">${vendors.length ? 'Shops in Oko' : 'Join OkoConnect'}</h2><div class="rail">${rail}</div><p class="m" id="none" hidden>No shop matches your search.</p>` : ''}`;
+    ${rail ? `<h2 id="shops">${vendors.length ? 'Shops and services in Oko' : 'Join OkoConnect'}</h2><div class="rail">${rail}</div><p class="m" id="none" hidden>No shop matches your search.</p>` : ''}`;
 
   setupSlides();
   app.querySelectorAll('.rail').forEach(dragScroll);
@@ -88,11 +101,11 @@ async function home() {
 
   if (!service) return;
   if (service === 'parcel') return checkout();
-  $('list').innerHTML = list.length ? list.map(v => `<div class="card" id="v-${v.id}"><h3>${esc(v.business_name)}</h3><p class="m">${esc(v.address)}</p>` +
+  $('list').innerHTML = list.length ? list.map(v => `<div class="card" id="v-${v.id}"><h3>${vIcon(v)} ${esc(v.business_name)}</h3>${v.service === 'other' ? `<p><b>${esc(v.title)}</b></p><p>${esc(v.description)}</p>` : ''}<p class="m">${esc(v.address)}</p>` +
     v.items.filter(i => i.available).map(i => `<div class="row"><span>${esc(i.name)}<br><b>${money(i.price)}</b></span>
       <input type="number" min="0" max="50" inputmode="numeric" placeholder="0" aria-label="Quantity of ${esc(i.name)}" data-vendor="${v.id}" data-item="${i.id}"></div>`).join('') +
-    `<button class="btn w" data-do="choose" data-v="${v.id}">Order from here</button></div>`).join('')
-    : `<div class="card"><p>No ${NAMES[service].toLowerCase()} vendors are open yet. Please check back soon.</p></div>`;
+    `<button class="btn w" data-do="choose" data-v="${v.id}">${RIDER.includes(service) ? 'Order from here' : 'Book this provider'}</button></div>`).join('')
+    : `<div class="card"><p>No providers for ${NAMES[service].toLowerCase()} are open yet. Please check back soon.</p></div>`;
 }
 
 function filterShops() {
@@ -143,27 +156,28 @@ function setupSlides() {
 
 let cart = null;
 function checkout() {
-  const parcel = service === 'parcel';
+  const parcel = service === 'parcel', rider = RIDER.includes(service);
   if (!me) { $('list').innerHTML = `<div class="card"><p>Sign in or create an account to order.</p><button class="btn w" data-do="tab" data-v="account">Sign in</button></div>`; return; }
-  $('list').innerHTML = `<div class="card"><h3>${parcel ? 'Send a parcel' : 'Delivery details'}</h3>
+  $('list').innerHTML = `<div class="card"><h3>${parcel ? 'Send a parcel' : rider ? 'Delivery details' : 'Booking details'}</h3>
     ${parcel ? `<label for="pickup">Pickup address</label><input id="pickup" maxlength="200">` : ''}
-    <label for="dropoff">Delivery address (add a landmark)</label><input id="dropoff" maxlength="200">
+    <label for="dropoff">${rider ? 'Delivery address' : 'Your address'} (add a landmark)</label><input id="dropoff" maxlength="200">
     <label for="phone">Phone number</label><input id="phone" type="tel" maxlength="20" value="${esc(me.phone)}">
-    <label for="note">${parcel ? 'What is in the parcel?' : 'Note (optional)'}</label><textarea id="note" maxlength="300" rows="2"></textarea>
-    <label for="pay">Payment</label><select id="pay"><option value="cash">Cash on delivery</option><option value="transfer">Bank transfer</option></select>
+    ${service === 'powerbank' ? '<label for="mopo">Your MOPO registration ID</label><input id="mopo" maxlength="40"><p class="m">Only MOPO-registered users can hire. The provider checks your ID before handover.</p>' : ''}
+    <label for="note">${NEED[service] || 'Describe the job and when you need it'}</label><textarea id="note" maxlength="300" rows="2"></textarea>
+    <label for="pay">Payment</label><select id="pay"><option value="cash">${rider ? 'Cash on delivery' : 'Cash to provider'}</option><option value="transfer">Bank transfer</option></select>
     ${fees.bank_details ? `<p class="m">Transfer to: ${esc(fees.bank_details)}</p>` : ''}
-    <p class="m">Delivery fee: <b>${money(fees['fee_' + service])}</b></p>
-    <button class="btn w" data-do="order">Place order</button></div>`;
+    ${rider ? `<p class="m">Delivery fee: <b>${money(fees['fee_' + service])}</b></p>` : '<p class="m">No delivery fee. The provider will contact you to agree the time.</p>'}
+    <button class="btn w" data-do="order">${rider ? 'Place order' : 'Send booking'}</button></div>`;
 }
 
 function orderCard(o, buttons = '') {
   const lines = o.lines.map(l => `${l.qty} × ${esc(l.name)}`).join(', ');
-  return `<div class="card"><div class="row" style="border:0;padding-top:0"><h3>#${o.number} ${NAMES[o.service]}</h3><span class="tag ${o.status}">${STATUS[o.status]}</span></div>
+  return `<div class="card"><div class="row" style="border:0;padding-top:0"><h3>#${o.number} ${NAMES[o.service]}</h3><span class="tag ${o.status}">${label(o)}</span></div>
     ${o.vendor_name ? `<p>${esc(o.vendor_name)}: ${lines}</p>` : ''}${o.note ? `<p>Note: ${esc(o.note)}</p>` : ''}
-    <p class="m">From: ${esc(o.pickup)}<br>To: ${esc(o.dropoff)}</p>
+    <p class="m">${RIDER.includes(o.service) ? `From: ${esc(o.pickup)}<br>To: ${esc(o.dropoff)}` : `At: ${esc(o.dropoff)}`}</p>${o.mopo_id ? `<p class="m">MOPO ID: <b>${esc(o.mopo_id)}</b></p>` : ''}
     <p class="m">Customer: ${esc(o.customer_name)} <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></p>
     ${o.rider_name ? `<p class="m">Rider: ${esc(o.rider_name)} <a href="tel:${esc(o.rider_phone)}">${esc(o.rider_phone)}</a></p>` : ''}
-    <p><b>${money(o.total)}</b> <span class="m">(delivery ${money(o.delivery_fee)}) · ${o.payment_method === 'cash' ? 'Cash' : 'Transfer'} · ${o.paid ? 'Paid' : 'Not paid'}</span></p>${buttons}</div>`;
+    <p><b>${money(o.total)}</b> <span class="m">${RIDER.includes(o.service) ? `(delivery ${money(o.delivery_fee)}) ` : ''}· ${o.payment_method === 'cash' ? 'Cash' : 'Transfer'} · ${o.paid ? 'Paid' : 'Not paid'}</span></p>${buttons}</div>`;
 }
 const act = (o, a, label, style = '') => `<button class="btn ${style}" data-do="act" data-v="${a}" data-id="${o.id}">${label}</button>`;
 const getOrders = () => db.from('orders').select('*').order('created_at', { ascending: false }).limit(100);
@@ -184,32 +198,57 @@ async function work() {
   await ({ vendor: shop, rider: jobs, admin }[me.role])();
 }
 
+function shopButtons(o) {
+  if (o.status === 'new') return act(o, 'accept', 'Accept') + act(o, 'cancel', 'Reject', 'r');
+  let b = '';
+  if (RIDER.includes(o.service)) { if (o.status === 'accepted') b = act(o, 'ready', 'Ready for pickup'); return b; }
+  if (HIRE.includes(o.service)) {
+    if (o.status === 'accepted') b = act(o, 'handover', 'Handed over');
+    if (o.status === 'picked') b = act(o, 'complete', 'Returned to me');
+  } else if (o.status === 'accepted') b = act(o, 'complete', 'Job done');
+  if (!o.paid && o.payment_method === 'cash' && ['picked', 'delivered'].includes(o.status)) b += act(o, 'paid', 'Cash received', 's');
+  return b;
+}
+
 async function shop() {
   const v = await run(db.from('vendors').select('*, items(*)').eq('id', me.id).maybeSingle());
   const list = v ? await run(getOrders().eq('vendor_id', me.id)) : [];
   if (tab !== 'work') return;
-  const form = `<div class="card"><h3>Shop details</h3>
+  const form = `<div class="card"><h3>Your details</h3>
     <label for="bname">Business name</label><input id="bname" maxlength="80" value="${esc(v?.business_name)}">
-    <label for="bservice">What do you sell?</label><select id="bservice"><option value="food">Food</option><option value="gas" ${v?.service === 'gas' ? 'selected' : ''}>Cooking gas</option></select>
-    <label for="baddr">Shop address</label><input id="baddr" maxlength="200" value="${esc(v?.address)}">
+    <label for="bservice">What do you offer?</label><select id="bservice">${Object.keys(SERVICES).filter(k => k !== 'parcel').map(k => `<option value="${k}" ${v?.service === k ? 'selected' : ''}>${k === 'other' ? 'Something else (describe it)' : NAMES[k]}</option>`).join('')}</select>
+    <div id="custom" hidden>
+      <p class="m">Answer these clearly. The admin reviews your listing before customers see it.</p>
+      <label for="ctitle">1. Name your service (3 to 40 letters)</label><input id="ctitle" maxlength="40" placeholder="e.g. Home hair braiding" value="${esc(v?.title)}">
+      <label for="cdesc">2. What do you do, where, and when? (at least 30 letters)</label><textarea id="cdesc" rows="3" maxlength="300" placeholder="e.g. I braid hair in your hostel or home around Oko, Monday to Saturday.">${esc(v?.description)}</textarea>
+      <label for="cicon">3. Pick a picture</label><select id="cicon">${CUSTOM_ICONS.map(i => `<option ${v?.icon === i ? 'selected' : ''}>${i}</option>`).join('')}</select>
+      <p class="m">4. After saving, add each job and its price to your price list.</p>
+      <p class="m">How customers will see it:</p><div class="card" id="preview"></div>
+    </div>
+    <label for="baddr">Address</label><input id="baddr" maxlength="200" value="${esc(v?.address)}">
     <label for="bopen">Status</label><select id="bopen"><option value="1">Open</option><option value="0" ${v && !v.is_open ? 'selected' : ''}>Closed</option></select>
-    <button class="btn w" data-do="saveShop">Save shop</button></div>`;
-  if (!v) { app.innerHTML = `<h2>Set up your shop</h2>` + form; return; }
-  app.innerHTML = `<h2>Orders</h2>` + (list.map(o => orderCard(o,
-      o.status === 'new' ? act(o, 'accept', 'Accept') + act(o, 'cancel', 'Reject', 'r') :
-      o.status === 'accepted' ? act(o, 'ready', 'Ready for pickup') : '')).join('') || '<div class="card">No orders yet.</div>') +
+    <button class="btn w" data-do="saveShop">Save</button></div>`;
+  if (!v) app.innerHTML = `<h2>Set up your listing</h2>` + form;
+  else app.innerHTML = (v.listed ? '' : '<div class="card"><b>Waiting for review.</b><p>Customers cannot see your listing until the admin approves it.</p></div>') +
+    `<h2>Orders and bookings</h2>` + (list.map(o => orderCard(o, shopButtons(o))).join('') || '<div class="card">Nothing yet.</div>') +
     `<h2>Price list</h2><div class="card">` + v.items.sort((a, b) => a.name.localeCompare(b.name)).map(i => `<div class="row"><span>${esc(i.name)} · <b>${money(i.price)}</b></span><span style="white-space:nowrap">
-      <button class="btn s" data-do="toggle" data-id="${i.id}" data-v="${!i.available}">${i.available ? 'In stock' : 'Sold out'}</button>
+      <button class="btn s" data-do="toggle" data-id="${i.id}" data-v="${!i.available}">${i.available ? 'Available' : 'Not available'}</button>
       <button class="btn r" data-do="remove" data-id="${i.id}" aria-label="Remove ${esc(i.name)}">✕</button></span></div>`).join('') +
-    `<label for="iname">New item</label><input id="iname" maxlength="80" placeholder="e.g. Jollof rice and chicken">
+    `<label for="iname">New item or job</label><input id="iname" maxlength="80" placeholder="${HINTS[v.service]}">
     <label for="iprice">Price (₦)</label><input id="iprice" type="number" inputmode="numeric" min="1">
-    <button class="btn w" data-do="addItem">Add item</button></div>` + form;
+    <button class="btn w" data-do="addItem">Add to price list</button></div>` + form;
+  const preview = () => {
+    $('custom').hidden = $('bservice').value !== 'other';
+    $('preview').innerHTML = `<h3>${esc($('cicon').value)} ${esc(val('bname') || 'Your business')}</h3><p><b>${esc(val('ctitle') || 'Service name')}</b></p><p>${esc(val('cdesc') || 'Your description')}</p>`;
+  };
+  ['bname', 'bservice', 'ctitle', 'cdesc', 'cicon'].forEach(id => $(id).addEventListener('input', preview));
+  preview();
 }
 
 async function jobs() {
   const all = await run(getOrders());
   if (tab !== 'work') return;
-  const mine = all.filter(o => o.rider_id === me.id), open = all.filter(o => !o.rider_id && ['accepted', 'ready'].includes(o.status) && o.customer_id !== me.id);
+  const mine = all.filter(o => o.rider_id === me.id), open = all.filter(o => !o.rider_id && RIDER.includes(o.service) && ['accepted', 'ready'].includes(o.status) && o.customer_id !== me.id);
   app.innerHTML = `<h2>Available jobs</h2>` + (open.map(o => orderCard(o, act(o, 'claim', 'Take this job'))).join('') || '<div class="card">No jobs right now.</div>') +
     `<h2>My jobs</h2>` + (mine.map(o => {
       let b = '';
@@ -225,11 +264,15 @@ async function jobs() {
 async function admin() {
   const people = await run(db.from('profiles').select('*').in('role', ['vendor', 'rider']).order('approved').order('created_at', { ascending: false }));
   const list = await run(getOrders());
+  const custom = await run(db.from('vendors').select('*, items(*)').eq('service', 'other').order('listed'));
   if (tab !== 'work') return;
-  app.innerHTML = `<h2>Vendors and riders</h2><div class="card">` + (people.map(p => `<div class="row"><span>${esc(p.full_name)} · ${p.role}<br><a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
+  app.innerHTML = (custom.length ? '<h2>Custom services</h2>' + custom.map(v => `<div class="card"><h3>${vIcon(v)} ${esc(v.business_name)}</h3><p><b>${esc(v.title)}</b></p><p>${esc(v.description)}</p>
+      <p class="m">${(v.items || []).map(i => `${esc(i.name)} ${money(i.price)}`).join(', ') || 'No prices added yet'}</p>
+      <button class="btn ${v.listed ? 'r' : ''}" data-do="listing" data-id="${v.id}" data-v="${!v.listed}">${v.listed ? 'Hide' : 'Approve listing'}</button></div>`).join('') : '') +
+    `<h2>Vendors and riders</h2><div class="card">` + (people.map(p => `<div class="row"><span>${esc(p.full_name)} · ${p.role}<br><a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></span>
       <button class="btn ${p.approved ? 'r' : ''}" data-do="approve" data-id="${p.id}" data-v="${!p.approved}">${p.approved ? 'Suspend' : 'Approve'}</button></div>`).join('') || 'No applications yet.') +
     `</div><h2>Fees and bank</h2><div class="card">` +
-    Object.keys(NAMES).map(k => `<label for="fee_${k}">${NAMES[k]} delivery fee (₦)</label><input id="fee_${k}" type="number" min="0" value="${fees['fee_' + k]}">`).join('') +
+    FEES.map(k => `<label for="fee_${k}">${NAMES[k]} delivery fee (₦)</label><input id="fee_${k}" type="number" min="0" value="${fees['fee_' + k]}">`).join('') +
     `<label for="bank">Bank details for transfers</label><input id="bank" maxlength="300" value="${esc(fees.bank_details)}" placeholder="Bank, account number, name">
     <button class="btn w" data-do="saveFees">Save</button></div><h2>All orders</h2>` +
     (list.map(o => orderCard(o,
@@ -248,7 +291,7 @@ async function account() {
   app.innerHTML = `<div class="card"><h2>${signup ? 'Create account' : 'Sign in'}</h2>
     ${signup ? `<label for="name">Full name</label><input id="name" maxlength="80" autocomplete="name">
       <label for="tel">Phone number</label><input id="tel" type="tel" maxlength="20" autocomplete="tel">
-      <label for="role">I want to</label><select id="role"><option value="customer">Order things</option><option value="vendor" ${joinAs === 'vendor' ? 'selected' : ''}>Sell food or gas</option><option value="rider" ${joinAs === 'rider' ? 'selected' : ''}>Deliver as a rider</option></select>` : ''}
+      <label for="role">I want to</label><select id="role"><option value="customer">Order things</option><option value="vendor" ${joinAs === 'vendor' ? 'selected' : ''}>Sell goods or offer a service</option><option value="rider" ${joinAs === 'rider' ? 'selected' : ''}>Deliver as a rider</option></select>` : ''}
     <label for="email">Email</label><input id="email" type="email" autocomplete="email">
     <label for="pass">Password</label><input id="pass" type="password" minlength="8" autocomplete="${signup ? 'new-password' : 'current-password'}">
     <button class="btn w" data-do="auth">${signup ? 'Create account' : 'Sign in'}</button>
@@ -272,7 +315,7 @@ const actions = {
   },
   order: async () => {
     const n = await run(db.rpc('place_order', { p_service: service, p_vendor: cart?.vendor || null, p_items: cart?.items || [],
-      p_pickup: service === 'parcel' ? val('pickup') : '', p_dropoff: val('dropoff'), p_phone: val('phone'), p_note: val('note'), p_payment: val('pay') }));
+      p_pickup: service === 'parcel' ? val('pickup') : '', p_dropoff: val('dropoff'), p_phone: val('phone'), p_note: val('note'), p_payment: val('pay'), p_mopo: service === 'powerbank' ? val('mopo') : '' }));
     service = ''; cart = null; tab = 'orders'; show(); say(`Order #${n} placed`);
   },
   act: async (v, id) => {
@@ -292,11 +335,15 @@ const actions = {
   },
   signout: async () => { await db.auth.signOut(); location.reload(); },
   saveShop: async () => {
-    const row = { business_name: val('bname'), service: val('bservice'), address: val('baddr'), is_open: val('bopen') === '1' };
+    const other = val('bservice') === 'other';
+    const row = { business_name: val('bname'), service: val('bservice'), address: val('baddr'), is_open: val('bopen') === '1',
+      title: other ? val('ctitle') : '', description: other ? val('cdesc') : '', icon: other ? val('cicon') : '' };
+    if (other && row.title.length < 3) return say('Give your service a name');
+    if (other && row.description.length < 30) return say('Describe your service in at least 30 letters');
     if (row.business_name.length < 2) return say('Enter your business name');
     const found = await run(db.from('vendors').select('id').eq('id', me.id).maybeSingle());
     await run(found ? db.from('vendors').update(row).eq('id', me.id) : db.from('vendors').insert({ id: me.id, ...row }));
-    say('Shop saved'); show();
+    say(other ? 'Saved. The admin will review it' : 'Saved'); show();
   },
   addItem: async () => {
     const name = val('iname'), price = parseInt(val('iprice'), 10);
@@ -305,10 +352,11 @@ const actions = {
   },
   toggle: async (v, id) => { await run(db.from('items').update({ available: v === 'true' }).eq('id', id)); show(); },
   remove: async (v, id) => { if (confirm('Remove this item?')) { await run(db.from('items').delete().eq('id', id)); show(); } },
+  listing: async (v, id) => { await run(db.rpc('set_listing', { p_vendor: id, p_listed: v === 'true' })); show(); },
   approve: async (v, id) => { await run(db.rpc('set_approval', { p_user: id, p_approved: v === 'true' })); show(); },
   saveFees: async () => {
     const row = { bank_details: val('bank') };
-    for (const k in NAMES) row['fee_' + k] = Math.max(0, parseInt(val('fee_' + k), 10) || 0);
+    for (const k of FEES) row['fee_' + k] = Math.max(0, parseInt(val('fee_' + k), 10) || 0);
     await run(db.from('settings').update(row).eq('id', 1)); fees = { ...fees, ...row }; say('Saved');
   }
 };
