@@ -66,8 +66,15 @@ function show() {
 const SLIDES = [
   ['food', 'Hot food, brought to your door', 'Order from kitchens around Oko.', 'Order food'],
   ['gas', 'Cooking gas finished?', 'Get a refill delivered without leaving home.', 'Order gas'],
-  ['parcel', 'Send it across town', 'A rider picks up your parcel and delivers it.', 'Send a parcel']
+  ['parcel', 'Send it across town', 'A rider picks up your parcel and delivers it.', 'Send a parcel'],
+  ['solar', 'No light? Keep going', 'Hire a solar gen, or a power bank with your MOPO ID.', 'Hire a solar gen'],
+  ['electrician', 'Something needs fixing?', 'Book electricians, mechanics and gen engineers.', 'Book an electrician']
 ];
+const sparkles = Array.from({ length: 28 }, (_, i) =>
+  `<span style="left:${(i * 37) % 100}%;top:${(i * 53) % 92}%;animation-delay:${(i % 9) * .35}s;font-size:${9 + (i % 4) * 5}px">✦</span>`).join('');
+const chip = k => `<button class="chip" data-do="service" data-v="${k}">${ICONS[k]} ${NAMES[k]}</button>`;
+// Each row is written twice so the scrolling loop has no gap.
+const marquee = (keys, back) => `<div class="marquee ${back ? 'back' : ''}"><div>${keys.map(chip).join('').repeat(2)}</div></div>`;
 let slideTimer;
 
 async function home() {
@@ -84,15 +91,23 @@ async function home() {
   const rail = vendors.map(shopCard).join('') + joins;
   const list = vendors.filter(v => v.service === service);
 
-  app.innerHTML = `<section class="hero"><div class="slides">` +
+  app.innerHTML = `<section class="hero ${me ? '' : 'full'}"><div class="slides">` +
     SLIDES.map(([k, title, text, cta], n) => `<div class="slide s${n}"><h1>${title}</h1><p>${text}</p>
       <button class="btn" data-do="service" data-v="${k}">${cta}</button><i aria-hidden="true">${ICONS[k]}</i></div>`).join('') +
     `</div><button class="arrow l" data-do="slide" data-v="-1" aria-label="Previous">‹</button><button class="arrow n" data-do="slide" data-v="1" aria-label="Next">›</button>
+    ${me ? '' : `<div class="sparkles" aria-hidden="true">${sparkles}</div>`}
     <div class="dots">${SLIDES.map((s, n) => `<button data-do="dot" data-v="${n}" aria-label="Slide ${n + 1}"></button>`).join('')}</div></section>
     <div class="search"><input id="q" type="search" placeholder="Search food, repairs, hire…" aria-label="Search"><button class="btn" data-do="search">Search</button></div>
     <div class="grid">${Object.keys(NAMES).map(k => `<button class="tile ${service === k ? 'on' : ''}" data-do="service" data-v="${k}"><i>${ICONS[k]}</i>${NAMES[k]}</button>`).join('')}</div>
+    ${me ? '' : marquee(['food', 'gas', 'parcel', 'powerbank', 'solar']) + marquee(['barber', 'electrician', 'genrepair', 'mechanic', 'other'], true)}
     <div id="list"></div>
-    ${rail ? `<h2 id="shops">${vendors.length ? 'Shops and services in Oko' : 'Join OkoConnect'}</h2><div class="rail">${rail}</div><p class="m" id="none" hidden>No shop matches your search.</p>` : ''}`;
+    ${rail ? `<h2 id="shops">${vendors.length ? 'Shops and services in Oko' : 'Join OkoConnect'}</h2><div class="rail">${rail}</div><p class="m" id="none" hidden>No shop matches your search.</p>` : ''}
+    ${me ? '' : `<h2>How it works</h2><div class="steps">
+      <div class="card"><i>🔎</i><h3>1. Choose</h3><p class="m">Pick a service or search for what you need.</p></div>
+      <div class="card"><i>📝</i><h3>2. Order or book</h3><p class="m">Add your address and phone number.</p></div>
+      <div class="card"><i>✅</i><h3>3. Get it done</h3><p class="m">Follow the status. Pay by cash or transfer.</p></div></div>
+    <div class="banner"><h2>Got something to offer?</h2><p>Sell, repair, hire out or ride. Put your business on OkoConnect.</p>
+      <button class="btn" data-do="join" data-v="vendor">List my business</button><button class="btn s" data-do="join" data-v="rider">Ride with us</button></div>`}`;
 
   setupSlides();
   app.querySelectorAll('.rail').forEach(dragScroll);
