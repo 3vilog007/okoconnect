@@ -122,7 +122,7 @@ nav button{font-size:13px;min-width:0}
 .msg button{border:0;background:none;padding:0;font:inherit;color:inherit}.msg .who{font-weight:700;color:var(--g);font-size:13px}
 .say{display:flex;gap:8px;margin-top:8px}.say .btn{margin:0}
 .member{display:flex;width:100%;gap:10px;align-items:center;text-align:left;background:var(--c);border:1px solid var(--l);border-radius:14px;padding:10px;margin-bottom:8px;font:inherit;color:var(--t)}
-.member[hidden]{display:none}.member span:nth-child(2){flex:1;min-width:0}
+.member[hidden]{display:none}.member .info{flex:1;min-width:0}
 .av{display:inline-grid;place-items:center;flex:none;width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,var(--g),#2468b4);color:#fff;font-weight:700;font-size:19px}
 .profile{text-align:center}.profile .av{width:70px;height:70px;font-size:30px}
 .link{border:0;background:none;color:var(--g);text-decoration:underline;font:inherit;font-size:14px;padding:0}
@@ -147,11 +147,28 @@ body:has(.hero.full) #install{bottom:auto;top:calc(100vh - 310px);top:calc(100sv
 .steps-line{list-style:none;padding:0;margin:10px 0 0}.steps-line li{padding:3px 0;color:var(--m)}.steps-line li::before{content:"○ "}.steps-line li.done{color:var(--g);font-weight:700}.steps-line li.done::before{content:"● "}
 .row{flex-wrap:wrap}.row>span:first-child{flex:1;min-width:0}
 .manage{flex-basis:100%;margin-top:0}
+#splash{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:20px;color:#fff;background:radial-gradient(circle at 50% 40%,#1a8f62,#0f6b46 55%,#06402b);animation:splashOut .5s 2.3s forwards!important}
+#splash img{width:128px;height:128px;border-radius:30px;box-shadow:0 14px 40px #0007;animation:pop .8s both}
+#splash b{font-size:34px;animation:rise .6s .35s both}#splash b span{color:var(--a)}
+#splash small{font-size:15px;opacity:.85;animation:rise .6s .6s both}
+@keyframes pop{0%{opacity:0;transform:scale(.4) rotate(-20deg)}70%{transform:scale(1.1) rotate(4deg)}100%{transform:none}}
+@keyframes splashOut{to{opacity:0;visibility:hidden}}
+img.av{object-fit:cover;background:#dde3df}
+.profile .av{width:96px;height:96px;font-size:38px;margin-bottom:6px}
+.msg .who{display:flex;align-items:center;gap:6px}.msg .who .av{width:24px;height:24px;font-size:12px}
+.bio{white-space:pre-wrap;overflow-wrap:anywhere}
+input:disabled{background:#eef1ef;color:var(--m)}
+summary{cursor:pointer}
+.pw{display:flex;gap:6px}.pw input{flex:1;min-width:0}
+.pw button{flex:none;width:92px;border:1px solid var(--l);border-radius:10px;background:#fff;font:inherit;font-size:14px;color:var(--g);font-weight:600}
 @media(prefers-reduced-motion:reduce){body::before,*{animation:none!important}}
 #msg{position:fixed;left:14px;right:14px;bottom:128px;background:#17211c;color:#fff;padding:12px;border-radius:10px;display:none;z-index:3;text-align:center}
 </style>
 </head>
 <body>
+<div id="splash" aria-hidden="true"><img src="icon-192.png" alt=""><b>Oko<span>Connect</span></b><small>Food, gas, parcels and services in Oko</small></div>
+<script>/* show the logo once each time the app is opened, not on every refresh */
+try{if(sessionStorage.okoSplash)document.getElementById('splash').remove();else sessionStorage.okoSplash=1}catch(e){}</script>
 <header><b>Oko<span>Connect</span></b><div class="top"><span id="who"></span><button id="bell" data-do="news" aria-label="Announcements" hidden>🔔<span id="unread" hidden></span></button></div></header>
 <main id="app"><p class="m">Loading…</p></main>
 <nav id="nav"></nav>

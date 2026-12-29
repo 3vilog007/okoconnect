@@ -3,6 +3,12 @@ if (!window.supabase) { app.innerHTML = '<p>No internet connection. Check your d
 // The publishable key is safe to share: database rules control access.
 const db = supabase.createClient('https://myznyxyjdwkvwvjigxqj.supabase.co', 'sb_publishable_f7xIf3mbshBgVKH0r0mgyw_ezG6JiPU');
 
+// A password-reset link brings the visitor back here with a recovery sign-in.
+let recovering = /type=recovery/.test(location.hash), appReady = false;
+const linkFailed = /error_code=otp_expired|error=access_denied/.test(location.hash);
+db.auth.onAuthStateChange?.(event => {
+  if (event === 'PASSWORD_RECOVERY') { recovering = true; if (appReady) { tab = 'reset'; show(); } }
+});
 let user = null, me = null, fees = {}, tab = '', service = '', signup = false, joinAs = 'customer';
 const SERVICES = {
   food: ['Food', '🍲'], gas: ['Cooking gas', '🔥'], parcel: ['Parcel', '📦'],
@@ -42,6 +48,7 @@ async function start() {
   me = user ? await run(db.from('profiles').select('*').eq('id', user.id).single()) : null;
   fees = await run(db.from('settings').select('*').eq('id', 1).single());
   if (me) { setInterval(checkStatus, 60000); document.addEventListener('visibilitychange', checkStatus); }
+  appReady = true;
   if (me && me.status && me.status !== 'active') return showBlocked();
   $('who').textContent = me ? (me.full_name || 'My account') : '';
   $('bell').hidden = !me;
@@ -56,6 +63,7 @@ async function start() {
     if (me.role === 'rider' && me.approved && wasSharing()) startSharing();
     if (canPush() && Notification.permission === 'granted') navigator.serviceWorker.ready.then(r => r.pushManager.getSubscription()).then(s => s && savePush(s)).catch(e => console.error(e));
     if (new URLSearchParams(location.search).has('news')) { tab = 'news'; }
+    if (recovering) tab = 'reset';
     // Reload on (re)connect so no comment is missed while the phone was asleep.
     db.channel('chat').on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, newMessage)
       .subscribe(s => { if (s === 'SUBSCRIBED' && $('chat')) loadChat(); });
@@ -71,7 +79,7 @@ function liveUpdate() {
 function show() {
   drawNav();
   if (tab !== 'track') stopTracking();
-  ({ home, orders, work, account, community, news, track })[tab]().catch(e => console.error(e));
+  ({ home, orders, work, account, community, news, track, reset })[tab]().catch(e => console.error(e));
 }
 function drawNav() {
   const tabs = [['home', 'Order']];
@@ -446,11 +454,12 @@ const chatBox = () => `<div class="card chat"><h3>💬 OkoConnect chat <span cla
   <div class="say"><input id="chatText" maxlength="300" placeholder="Write a comment…" aria-label="Write a comment"><button class="btn" data-do="send">Send</button></div>
   <p class="m">Everyone signed in can see this. Don't post private details.</p></div>`;
 const bubble = m => `<div class="msg ${m.user_id === me.id ? 'mine' : ''}" data-msg="${m.id}">
-  <button class="who" data-do="member" data-v="${m.user_id}">${esc(m.name)}</button><span>${esc(m.body)}</span>
+  <button class="who" data-do="member" data-v="${m.user_id}">${avatar(m.name, m.user_id === me.id ? me.avatar : members.find(x => x.id === m.user_id)?.avatar)}${esc(m.name)}</button><span>${esc(m.body)}</span>
   <small>${new Date(m.created_at).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' })}${me.role === 'admin' ? ` <button data-do="delMsg" data-id="${m.id}" aria-label="Delete message">✕</button>` : ''}</small></div>`;
 const toLatest = () => { const c = $('chat'); if (c) c.scrollTop = c.scrollHeight; };
 async function loadChat() {
   const rows = await run(db.from('messages').select('*').order('id', { ascending: false }).limit(60));
+  if (!members.length) { const list = await run(db.rpc('member_list')); members = Array.isArray(list) ? list : []; }
   const box = $('chat'); if (!box) return;
   box.innerHTML = (Array.isArray(rows) ? rows.reverse() : []).map(bubble).join('') || '<p class="m empty">No comments yet. Say hello!</p>';
   toLatest();
@@ -465,9 +474,9 @@ function newMessage({ new: m }) {
 }
 
 const ROLE_NAMES = { customer: 'Customer', vendor: 'Vendor', rider: 'Rider' };
-const avatar = name => `<span class="av">${esc((name || '?').trim().charAt(0).toUpperCase())}</span>`;
+const avatar = (name, path) => path ? `<img class="av" src="${esc(photoUrl(path))}" alt="" loading="lazy">` : `<span class="av">${esc((name || '?').trim().charAt(0).toUpperCase())}</span>`;
 const memberRow = m => `<button class="member" data-do="member" data-v="${m.id}" data-role="${m.role}" data-text="${esc([m.full_name, m.business_name, m.title, NAMES[m.service], m.role].join(' ').toLowerCase())}">
-  ${avatar(m.full_name)}<span><b>${esc(m.full_name)}</b><br><small>${ROLE_NAMES[m.role]}${m.business_name ? ' · ' + esc(m.business_name) : ''}</small></span>${badge(m.reviews, m.stars)}</button>`;
+  ${avatar(m.full_name, m.avatar)}<span class="info"><b>${esc(m.full_name)}</b><br><small>${ROLE_NAMES[m.role]}${m.business_name ? ' · ' + esc(m.business_name) : ''}</small></span>${badge(m.reviews, m.stars)}</button>`;
 
 async function community() {
   const pills = `<div class="pills">${[['chat', 'Chat'], ['members', 'Members']].map(([k, t]) => `<button class="chip ${k === communityView ? 'on' : ''}" data-do="communityGo" data-v="${k}">${t}</button>`).join('')}</div>`;
@@ -494,7 +503,7 @@ async function showMember(id) {
   const s = standing(m.reviews, m.stars);
   tab = 'community'; communityView = 'profile'; drawNav();
   app.innerHTML = `<button class="btn s" data-do="communityGo" data-v="members">‹ Members</button>
-    <div class="card profile">${avatar(m.full_name)}<h2>${esc(m.full_name)}</h2><p>${ROLE_NAMES[m.role]}${m.business_name ? ' · ' + esc(m.business_name) : ''}${m.service ? ' · ' + esc(m.service === 'other' ? m.title : NAMES[m.service]) : ''}</p>
+    <div class="card profile">${avatar(m.full_name, m.avatar)}<h2>${esc(m.full_name)}</h2>${m.bio ? `<p class="bio">${esc(m.bio)}</p>` : ''}<p>${ROLE_NAMES[m.role]}${m.business_name ? ' · ' + esc(m.business_name) : ''}${m.service ? ' · ' + esc(m.service === 'other' ? m.title : NAMES[m.service]) : ''}</p>
       <p>${badge(m.reviews, m.stars)}</p><p class="m">${s.note} · Joined ${new Date(m.joined).toLocaleDateString('en-NG', { month: 'long', year: 'numeric' })}</p></div>
     <h2>Reviews</h2>` + ((Array.isArray(rows) ? rows : []).map(r => `<div class="card"><p><b>${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)}</b></p>${r.comment ? `<p>${esc(r.comment)}</p>` : ''}
       <p class="m">${esc(r.reviewer)} · ${ROLE_NAMES[r.reviewer_role] || 'Admin'}${r.hidden ? ' · Hidden' : ''}</p>${me.role === 'admin' ? `<button class="btn s" data-do="hideReview" data-id="${r.id}" data-v="${!r.hidden}">${r.hidden ? 'Show' : 'Hide'}</button>` : ''}</div>`).join('') || '<div class="card">No reviews yet.</div>');
@@ -665,6 +674,46 @@ function accountControls(p) {
     ${button('active', 'Restore', '')}${button('frozen', 'Freeze', 's')}${button('suspended', 'Suspend', 'r')}${button('removed', 'Remove', 'r')}</details>`;
 }
 
+/* ---------- Profile ---------- */
+const photoUrl = path => db.storage.from('avatars').getPublicUrl(path).data.publicUrl;
+async function saveProfile(changes) {
+  const next = { full_name: me.full_name, phone: me.phone, bio: me.bio || '', avatar: me.avatar || '', ...changes };
+  await run(db.rpc('update_profile', { p_name: next.full_name, p_phone: next.phone, p_bio: next.bio, p_avatar: next.avatar }));
+  Object.assign(me, next); members = [];
+  $('who').textContent = me.full_name;
+}
+// Crop to a small square before uploading. This saves data and drops hidden details such as where the photo was taken.
+async function squarePhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const side = Math.min(img.naturalWidth, img.naturalHeight), canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 400;
+    canvas.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 400, 400);
+    return await new Promise(ok => canvas.toBlob(ok, 'image/jpeg', 0.82));
+  } finally { URL.revokeObjectURL(url); }
+}
+// Keeps any unsaved typing while the picture changes.
+function showFace() { if ($('face')) $('face').innerHTML = avatar(me.full_name, me.avatar); }
+async function uploadPhoto(file) {
+  if (!file) return;
+  say('Uploading photo…');
+  let blob;
+  try { blob = await squarePhoto(file); } catch (e) { return say('That file is not a picture this phone can read'); }
+  const path = `${me.id}/${Date.now()}.jpg`, old = me.avatar;
+  await run(db.storage.from('avatars').upload(path, blob, { contentType: 'image/jpeg' }));
+  await saveProfile({ avatar: path });
+  if (old) await db.storage.from('avatars').remove([old]);
+  showFace(); say('Photo updated');
+}
+
+/* ---------- Forgot password ---------- */
+async function reset() {
+  app.innerHTML = `<div class="card"><h2>Choose a new password</h2>
+    <label for="rpass">New password (8 or more characters)</label><div class="pw"><input id="rpass" type="password" autocomplete="new-password"><button type="button" data-do="peek" data-v="rpass" aria-label="Show password">👁️ Show</button></div>
+    <button class="btn w" data-do="setPassword">Save new password</button></div>`;
+}
+
 /* ---------- Install button ---------- */
 let installPrompt = null;
 const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -676,11 +725,27 @@ $('install').hidden = installed();
 /* ---------- Account ---------- */
 async function account() {
   if (me) {
-    app.innerHTML = `<div class="card"><h3>${esc(me.full_name)}</h3><p>${esc(user.email)}<br>${esc(me.phone)}</p><p class="m">Account type: ${me.role}</p><div id="myRating"></div>
-      <button class="btn s w" data-do="signout">Sign out</button></div>`;
+    app.innerHTML = `<div class="card profile"><div id="face">${avatar(me.full_name, me.avatar)}</div>
+        <label class="btn s" for="photo">📷 Change photo</label><input id="photo" type="file" accept="image/*" hidden>
+        ${me.avatar ? '<button class="btn r" data-do="removePhoto">Remove photo</button>' : ''}
+        <div id="myRating"></div><p class="m">Account type: ${me.role}</p>
+        ${me.role === 'admin' ? '' : `<button class="link" data-do="member" data-v="${me.id}">See how others see you</button>`}</div>
+      <div class="card"><h3>Public profile</h3><p class="m">Other members can see your name, photo, bio and reviews.</p>
+        <label for="pname">Name</label><input id="pname" maxlength="80" value="${esc(me.full_name)}">
+        <label for="pbio">Bio</label><textarea id="pbio" rows="3" maxlength="200" placeholder="A few words about you or your business. Don't add phone numbers or addresses.">${esc(me.bio)}</textarea>
+        <h3 style="margin-top:14px">Private</h3><p class="m">Your phone and email are not on your public profile. Your phone is shared with the people handling your orders.</p>
+        <label for="pphone">Phone number</label><input id="pphone" type="tel" maxlength="20" value="${esc(me.phone)}">
+        <label for="pmail">Email</label><input id="pmail" value="${esc(user.email)}" disabled>
+        <button class="btn w" data-do="saveProfile">Save changes</button></div>
+      <details class="card"><summary><b>Change password</b></summary>
+        <label for="oldpass">Current password</label><div class="pw"><input id="oldpass" type="password" autocomplete="current-password"><button type="button" data-do="peek" data-v="oldpass" aria-label="Show password">👁️ Show</button></div>
+        <label for="newpass">New password (8 or more characters)</label><div class="pw"><input id="newpass" type="password" autocomplete="new-password"><button type="button" data-do="peek" data-v="newpass" aria-label="Show password">👁️ Show</button></div>
+        <button class="btn w" data-do="savePassword">Update password</button></details>
+      <button class="btn s w" data-do="signout">Sign out</button>`;
+    $('photo').addEventListener('change', e => uploadPhoto(e.target.files[0]).catch(err => console.error(err)));
     if (me.role !== 'admin') {
       const rows = await run(db.rpc('member_reviews', { p_subject: me.id }));
-      const shown = (Array.isArray(rows) ? rows : []), total = shown.reduce((t, r) => t + r.stars, 0);
+      const shown = (Array.isArray(rows) ? rows : []).filter(r => !r.hidden), total = shown.reduce((t, r) => t + r.stars, 0);
       if ($('myRating')) $('myRating').innerHTML = `<p>${badge(shown.length, total)} <span class="m">${standing(shown.length, total).note}</span></p>`;
     }
     return;
@@ -690,8 +755,9 @@ async function account() {
       <label for="tel">Phone number</label><input id="tel" type="tel" maxlength="20" autocomplete="tel">
       <label for="role">I want to</label><select id="role"><option value="customer">Order things</option><option value="vendor" ${joinAs === 'vendor' ? 'selected' : ''}>Sell goods or offer a service</option><option value="rider" ${joinAs === 'rider' ? 'selected' : ''}>Deliver as a rider</option></select>` : ''}
     <label for="email">Email</label><input id="email" type="email" autocomplete="email">
-    <label for="pass">Password</label><input id="pass" type="password" minlength="8" autocomplete="${signup ? 'new-password' : 'current-password'}">
+    <label for="pass">Password</label><div class="pw"><input id="pass" type="password" minlength="8" autocomplete="${signup ? 'new-password' : 'current-password'}"><button type="button" data-do="peek" data-v="pass" aria-label="Show password">👁️ Show</button></div>
     <button class="btn w" data-do="auth">${signup ? 'Create account' : 'Sign in'}</button>
+    ${signup ? '' : '<p style="text-align:center;margin-top:12px"><button class="link" data-do="forgot">Forgot password?</button></p>'}
     <button class="btn s w" data-do="swap">${signup ? 'I already have an account' : 'Create a new account'}</button></div>`;
 }
 
@@ -769,6 +835,40 @@ const actions = {
     await run(db.rpc('set_account_status', { p_user: id, p_status: status, p_reason: val('why-' + id) }));
     say('Account updated'); show();
   },
+  saveProfile: async () => { await saveProfile({ full_name: val('pname'), phone: val('pphone'), bio: val('pbio') }); showFace(); say('Profile saved'); },
+  removePhoto: async () => {
+    if (!confirm('Remove your photo?')) return;
+    const old = me.avatar;
+    await saveProfile({ avatar: '' }); await db.storage.from('avatars').remove([old]); show();
+  },
+  savePassword: async () => {
+    const current = $('oldpass').value, next = $('newpass').value;
+    if (next.length < 8) return say('Use 8 or more characters');
+    const check = await db.auth.signInWithPassword({ email: user.email, password: current });
+    if (check.error) return say('Your current password is wrong');
+    await run(db.auth.updateUser({ password: next }));
+    $('oldpass').value = $('newpass').value = ''; say('Password updated');
+  },
+  peek: id => {
+    const box = $(id), show = box.type === 'password', button = box.nextElementSibling;
+    box.type = show ? 'text' : 'password';
+    button.textContent = show ? '🙈 Hide' : '👁️ Show';
+    button.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+  },
+  forgot: async () => {
+    const email = val('email');
+    if (!/^\S+@\S+\.\S+$/.test(email)) return say('Type your email above, then tap Forgot password');
+    const { error } = await db.auth.resetPasswordForEmail(email, { redirectTo: location.origin });
+    if (error) return say(error.status === 429 ? 'Too many tries. Wait a while and try again.' : 'We could not send the email. Please contact the OkoConnect admin.');
+    say('If that email has an account, a reset link is on its way');
+  },
+  setPassword: async () => {
+    const next = $('rpass').value;
+    if (next.length < 8) return say('Use 8 or more characters');
+    await run(db.auth.updateUser({ password: next }));
+    recovering = false; history.replaceState(null, '', location.pathname);
+    tab = 'home'; show(); say('Password changed. You are signed in.');
+  },
   news: () => { tab = 'news'; show(); scrollTo(0, 0); },
   pushOn: async () => {
     if (await Notification.requestPermission() !== 'granted') return say('Notifications are blocked. Allow them in your browser settings.');
@@ -830,4 +930,5 @@ document.addEventListener('click', async e => {
 });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if (linkFailed) setTimeout(() => say('That reset link has expired. Ask for a new one.'), 3000);
 start().catch(e => { console.error(e); app.innerHTML = '<p>Could not load. Check your internet and reload.</p>'; });
